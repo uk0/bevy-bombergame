@@ -1,0 +1,12 @@
+[package]
+name = "bombergame-asset-gen"
+version = "0.1.0"
+edition = "2021"
+
+[[bin]]
+name = "asset_gen"
+path = "src/main.rs"
+
+[dependencies]
+image = "0.25"
+hound = "3.5"

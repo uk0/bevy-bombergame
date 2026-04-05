@@ -1,0 +1,16 @@
+[package]
+name = "bombergame-server"
+version = "0.1.0"
+edition = "2021"
+
+[[bin]]
+name = "server"
+path = "src/main.rs"
+
+[dependencies]
+bevy = { workspace = true }
+lightyear = { workspace = true }
+bombergame-shared = { path = "../shared" }
+serde = { workspace = true }
+bincode = { workspace = true }
+rand = { workspace = true }

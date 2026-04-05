@@ -1,0 +1,26 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/shared",
+    "crates/client",
+    "crates/server",
+    "crates/asset_gen",
+]
+
+[workspace.dependencies]
+bevy = { version = "0.15", features = ["dynamic_linking", "wav"] }
+lightyear = "0.19"
+serde = { version = "1", features = ["derive"] }
+bincode = "1"
+rand = "0.8"
+noise = "0.9"
+
+[profile.dev]
+opt-level = 1
+
+[profile.dev.package."*"]
+opt-level = 3
+
+[profile.release]
+lto = "thin"
+codegen-units = 1

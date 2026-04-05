@@ -1,0 +1,24 @@
+# Build
+/target/
+Cargo.lock
+
+# IDE
+.idea/
+.vscode/
+*.swp
+*.swo
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Env & secrets
+.env
+*.pem
+*.key
+
+# Docs (local only)
+docs/
+
+# Claude
+CLAUDE.md

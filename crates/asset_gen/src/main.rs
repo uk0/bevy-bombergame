@@ -1259,87 +1259,131 @@ fn generate_bomb(out: &Path) {
     println!("  bomb.png (3 frames)");
 }
 
+/// 3/4 perspective bomb: ellipsoidal body (wider than tall), visible top
+/// surface highlight, ground contact shadow, cross ridges, animated spark.
 fn draw_bomb_frame(img: &mut RgbaImage, ox: i32, oy: i32, frame: u32) {
     let cx = ox + 16;
-    let cy = oy + 18;
+    let cy = oy + 17;
 
-    // Bomb radius pulses: 9/10/11
-    let r: i32 = match frame {
-        0 => 9,
-        1 => 10,
-        _ => 11,
+    // Pulse radii: rx (horizontal), ry (vertical, compressed ~70%)
+    let (rx, ry): (i32, i32) = match frame {
+        0 => (10, 7),
+        1 => (11, 8),
+        _ => (12, 8),
     };
 
-    // Elliptical ground shadow
-    blend_ellipse(img, cx, cy + r + 2, r + 1, 3, rgba(0, 0, 0, 70));
+    // ── Ground contact shadow (flat on ground, very wide) ──
+    blend_ellipse(img, cx, cy + ry + 3, rx + 2, 3, rgba(0, 0, 0, 60));
+    blend_ellipse(img, cx, cy + ry + 2, rx, 2, rgba(0, 0, 0, 40));
 
-    // BLACK OUTLINE around the sphere
-    fill_circle(img, cx, cy, r + 1, BLACK);
+    // ── Black outline (elliptical) ──
+    fill_ellipse(img, cx, cy, rx + 1, ry + 1, BLACK);
 
-    // 4-tone sphere shading on bomb body
-    shade_sphere(img, cx, cy, r,
-        rgb(80, 80, 90),     // highlight (dark gray, it's a dark bomb)
-        rgb(50, 50, 58),     // light
-        rgb(35, 35, 40),     // shadow
-        rgb(15, 15, 20),     // deep shadow
-    );
+    // ── Per-pixel ellipsoidal shading (smooth gradient, not 4-zone) ──
+    let stops = [
+        rgb(95, 95, 108),   // highlight (upper-left lit area)
+        rgb(65, 65, 75),    // light
+        rgb(42, 42, 50),    // mid
+        rgb(25, 25, 30),    // shadow
+        rgb(10, 10, 14),    // deep shadow (lower-right)
+    ];
+    // Light source direction: upper-left
+    let lx = cx as f32 - rx as f32 * 0.35;
+    let ly = cy as f32 - ry as f32 * 0.45;
+    let max_dist = ((rx * 2) as f32).hypot((ry * 2) as f32);
 
-    // Specular highlight (white 2x2 spot at upper-left)
-    set_pixel(img, cx - 3, cy - 3, rgb(140, 140, 155));
-    set_pixel(img, cx - 2, cy - 3, rgb(130, 130, 145));
-    set_pixel(img, cx - 3, cy - 2, rgb(120, 120, 135));
-    set_pixel(img, cx - 2, cy - 2, rgb(110, 110, 125));
-
-    // Cross-shaped ridges on the surface
-    let ridge_color = rgb(60, 60, 70);
-    for dx in -(r - 2)..=(r - 2) {
-        let dist_sq = dx * dx;
-        if dist_sq < r * r {
-            set_pixel(img, cx + dx, cy, ridge_color);
+    for dy in -ry..=ry {
+        for dx in -rx..=rx {
+            let nx = dx as f32 / rx as f32;
+            let ny = dy as f32 / ry as f32;
+            if nx * nx + ny * ny > 1.0 { continue; }
+            let px = (cx + dx) as f32;
+            let py = (cy + dy) as f32;
+            let dist = ((px - lx).powi(2) + (py - ly).powi(2)).sqrt();
+            let t = (dist / max_dist).clamp(0.0, 1.0);
+            let c = multi_lerp(t, &stops);
+            set_pixel(img, cx + dx, cy + dy, c);
         }
     }
-    for dy in -(r - 2)..=(r - 2) {
-        let dist_sq = dy * dy;
-        if dist_sq < r * r {
-            set_pixel(img, cx, cy + dy, ridge_color);
+
+    // ── Top surface highlight: flattened ellipse near top of bomb ──
+    // Shows you're looking down at the bomb from above
+    let top_cy = cy - ry / 3;
+    let top_rx = rx * 2 / 3;
+    let top_ry = ry / 3;
+    for dy in -top_ry..=top_ry {
+        for dx in -top_rx..=top_rx {
+            let nx = dx as f32 / top_rx.max(1) as f32;
+            let ny = dy as f32 / top_ry.max(1) as f32;
+            let d = nx * nx + ny * ny;
+            if d > 1.0 { continue; }
+            let alpha = ((1.0 - d) * 35.0) as u8;
+            blend_pixel(img, cx + dx, top_cy + dy, rgba(180, 180, 200, alpha));
         }
     }
 
-    // Fuse on top (brown line going up-right, 3px)
-    let fuse_base_y = cy - r + 1;
-    let fuse_c = rgb(150, 110, 55);
-    let fuse_dark = rgb(110, 80, 40);
+    // ── Specular highlight (bright spot upper-left) ──
+    let spec_x = cx - rx / 3;
+    let spec_y = cy - ry / 3;
+    blend_pixel(img, spec_x, spec_y, rgba(180, 180, 200, 200));
+    blend_pixel(img, spec_x + 1, spec_y, rgba(160, 160, 180, 160));
+    blend_pixel(img, spec_x, spec_y + 1, rgba(150, 150, 170, 140));
+    blend_pixel(img, spec_x - 1, spec_y, rgba(140, 140, 160, 100));
+    blend_pixel(img, spec_x, spec_y - 1, rgba(170, 170, 190, 120));
+
+    // ── Cross ridges (elliptical, subtle) ──
+    let ridge_hi = rgba(70, 70, 82, 180);
+    let ridge_lo = rgba(30, 30, 36, 180);
+    // Horizontal ridge
+    for dx in -(rx - 2)..=(rx - 2) {
+        let nx = dx as f32 / rx as f32;
+        if nx * nx > 0.95 { continue; }
+        let c = if dx < 0 { ridge_hi } else { ridge_lo };
+        blend_pixel(img, cx + dx, cy, c);
+        blend_pixel(img, cx + dx, cy - 1, rgba(c[0], c[1], c[2], c[3] / 3));
+    }
+    // Vertical ridge (shorter due to perspective)
+    for dy in -(ry - 2)..=(ry - 2) {
+        let ny = dy as f32 / ry as f32;
+        if ny * ny > 0.95 { continue; }
+        let c = if dy < 0 { ridge_hi } else { ridge_lo };
+        blend_pixel(img, cx, cy + dy, c);
+        blend_pixel(img, cx - 1, cy + dy, rgba(c[0], c[1], c[2], c[3] / 3));
+    }
+
+    // ── Bottom rim (ground contact — darker line at bottom of ellipse) ──
+    for dx in -(rx - 3)..=(rx - 3) {
+        let nx = dx as f32 / rx as f32;
+        if nx * nx > 0.8 { continue; }
+        blend_pixel(img, cx + dx, cy + ry - 1, rgba(0, 0, 0, 50));
+        blend_pixel(img, cx + dx, cy + ry, rgba(0, 0, 0, 30));
+    }
+
+    // ── Fuse (from top of bomb, angled slightly right) ──
+    let fuse_base_y = cy - ry + 1;
+    let fuse_c = rgb(155, 115, 60);
+    let fuse_dark = rgb(115, 85, 45);
     set_pixel(img, cx, fuse_base_y, fuse_c);
     set_pixel(img, cx, fuse_base_y - 1, fuse_c);
+    set_pixel(img, cx + 1, fuse_base_y - 1, fuse_dark);
     set_pixel(img, cx + 1, fuse_base_y - 2, fuse_dark);
 
-    // Spark at fuse tip — animated per frame
-    let spark_x = cx + 1;
-    let spark_y = fuse_base_y - 3;
-    match frame {
-        0 => {
-            // Yellow spark
-            set_pixel(img, spark_x, spark_y, rgb(255, 230, 50));
-            set_pixel(img, spark_x + 1, spark_y, rgb(255, 200, 30));
-            set_pixel(img, spark_x, spark_y - 1, rgb(255, 255, 120));
-            set_pixel(img, spark_x - 1, spark_y, rgb(255, 180, 20));
-        }
-        1 => {
-            // Orange spark
-            set_pixel(img, spark_x, spark_y, rgb(255, 160, 30));
-            set_pixel(img, spark_x - 1, spark_y - 1, rgb(255, 200, 50));
-            set_pixel(img, spark_x + 1, spark_y - 1, rgb(255, 140, 20));
-            set_pixel(img, spark_x, spark_y - 1, rgb(255, 120, 10));
-        }
-        _ => {
-            // White-hot spark
-            set_pixel(img, spark_x, spark_y, rgb(255, 255, 200));
-            set_pixel(img, spark_x + 1, spark_y, rgb(255, 240, 150));
-            set_pixel(img, spark_x, spark_y - 1, rgb(255, 255, 255));
-            set_pixel(img, spark_x - 1, spark_y - 1, rgb(255, 220, 100));
-            set_pixel(img, spark_x + 1, spark_y - 1, rgb(255, 200, 80));
-        }
-    }
+    // ── Animated spark at fuse tip ──
+    let sx = cx + 1;
+    let sy = fuse_base_y - 3;
+    let (s1, s2, s3, s4) = match frame {
+        0 => (rgb(255, 240, 60), rgb(255, 210, 30), rgb(255, 255, 140), rgb(255, 190, 20)),
+        1 => (rgb(255, 170, 35), rgb(255, 210, 60), rgb(255, 150, 20), rgb(255, 130, 10)),
+        _ => (rgb(255, 255, 210), rgb(255, 245, 160), rgb(255, 255, 255), rgb(255, 230, 110)),
+    };
+    set_pixel(img, sx, sy, s1);
+    set_pixel(img, sx + 1, sy, s2);
+    set_pixel(img, sx, sy - 1, s3);
+    set_pixel(img, sx - 1, sy, s4);
+    // Glow around spark
+    blend_pixel(img, sx + 1, sy - 1, rgba(255, 200, 50, 80));
+    blend_pixel(img, sx - 1, sy - 1, rgba(255, 200, 50, 60));
+    blend_pixel(img, sx, sy + 1, rgba(255, 180, 30, 40));
 }
 
 // =========================================================================

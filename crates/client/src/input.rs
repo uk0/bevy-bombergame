@@ -112,10 +112,18 @@ pub fn player_input(
                     layout: sprites.bomb_layout.clone(),
                     index: 0,
                 }),
-                anchor: Anchor::BottomLeft,
+                anchor: Anchor::Center,
                 ..default()
             },
-            Transform::from_translation(gp.to_world().extend(2.0)),
+            Transform {
+                translation: Vec3::new(
+                    gp.x as f32 * TILE_SIZE + TILE_SIZE * 0.5,
+                    gp.y as f32 * TILE_SIZE + TILE_SIZE * 0.5,
+                    2.0,
+                ),
+                scale: Vec3::new(1.05, 0.80, 1.0),
+                ..default()
+            },
             SpriteAnimation {
                 first_frame: 0,
                 frame_count: 3,

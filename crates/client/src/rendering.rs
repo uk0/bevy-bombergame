@@ -62,7 +62,8 @@ pub fn movement_lerp_system(
         let diff = target - current;
         let dist = diff.length();
 
-        if dist < 1.0 {
+        // Generous snap threshold to prevent float precision stuck-in-moving
+        if dist < 2.0 {
             // Snap to target
             gp.x = (target.x / TILE_SIZE).floor() as u16;
             gp.y = (target.y / TILE_SIZE).floor() as u16;

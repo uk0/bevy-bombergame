@@ -392,7 +392,7 @@ pub fn handle_predicted_spawn(
     nickname: Option<Res<LocalNickname>>,
     new_predicted: Query<
         (Entity, &NetPosition, &NetPlayerColor, &NetPlayerId),
-        (Added<Predicted>, Without<Mesh3d>),
+        (With<Predicted>, Without<Mesh3d>),
     >,
 ) {
     let mats = match mats.as_deref() {
@@ -441,7 +441,7 @@ pub fn handle_interpolated_spawn(
     game_meshes: Option<Res<GameMeshes>>,
     new_interpolated: Query<
         (Entity, &NetPosition, &NetPlayerColor, &NetPlayerId),
-        (Added<Interpolated>, Without<Mesh3d>),
+        (With<Interpolated>, Without<Mesh3d>),
     >,
 ) {
     let mats = match mats.as_deref() {

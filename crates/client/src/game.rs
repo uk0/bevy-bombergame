@@ -301,12 +301,12 @@ pub fn bomb_tick_system(
                         layout: sprites.explosion_layout.clone(),
                         index: 0,
                     }),
-                    anchor: Anchor::Center,
+                    anchor: Anchor::BottomLeft,
                     ..default()
                 },
                 Transform::from_xyz(
-                    tile.x as f32 * TILE_SIZE + TILE_SIZE * 0.5,
-                    tile.y as f32 * TILE_SIZE + TILE_SIZE * 0.5,
+                    tile.x as f32 * TILE_SIZE,
+                    tile.y as f32 * TILE_SIZE,
                     crate::rendering::Z_EXPLOSION,
                 ),
                 SpriteAnimation {

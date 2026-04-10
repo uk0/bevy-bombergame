@@ -142,12 +142,12 @@ pub fn receive_explosion_msg(
                         layout: sprites.explosion_layout.clone(),
                         index: 0,
                     }),
-                    anchor: Anchor::Center,
+                    anchor: Anchor::BottomLeft,
                     ..default()
                 },
                 Transform::from_xyz(
-                    msg.x as f32 * TILE_SIZE + TILE_SIZE * 0.5,
-                    msg.y as f32 * TILE_SIZE + TILE_SIZE * 0.5,
+                    msg.x as f32 * TILE_SIZE,
+                    msg.y as f32 * TILE_SIZE,
                     crate::rendering::Z_EXPLOSION,
                 ),
                 SpriteAnimation {
@@ -415,12 +415,12 @@ pub fn receive_bomb_placed_msg(
                         layout: sprites.bomb_layout.clone(),
                         index: 0,
                     }),
-                    anchor: Anchor::Center,
+                    anchor: Anchor::BottomLeft,
                     ..default()
                 },
                 Transform::from_xyz(
-                    msg.x as f32 * TILE_SIZE + TILE_SIZE * 0.5,
-                    msg.y as f32 * TILE_SIZE + TILE_SIZE * 0.5,
+                    msg.x as f32 * TILE_SIZE,
+                    msg.y as f32 * TILE_SIZE,
                     crate::rendering::Z_ENTITY_BASE,
                 ),
                 SpriteAnimation {

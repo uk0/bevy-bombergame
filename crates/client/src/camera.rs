@@ -19,16 +19,12 @@ use crate::components::*;
 // Orthographic 2.5D constants
 // ===========================================================================
 
-/// Y-axis compression: vertical distances appear 62% of horizontal.
-/// This makes the grid look tilted (3/4 top-down illusion).
-pub const Y_RATIO: f32 = 0.62;
-
-/// Camera look-ahead in tiles — player sits at bottom ~35% of screen,
-/// showing more map ahead (north). Classic MOBA/action RPG camera feel.
-pub const LOOK_AHEAD_TILES: f32 = 5.0;
+/// Camera look-ahead in tiles — player sits at bottom ~30% of screen,
+/// showing more map ahead (north). Classic action RPG camera feel.
+pub const LOOK_AHEAD_TILES: f32 = 3.0;
 
 /// How many tiles wide the viewport shows.
-pub const VISIBLE_TILES_WIDE: f32 = 22.0;
+pub const VISIBLE_TILES_WIDE: f32 = 20.0;
 
 // ===========================================================================
 // Camera setup
@@ -38,14 +34,15 @@ pub fn setup_camera(mut commands: Commands) {
     let map_w = CLASSIC_MAP_WIDTH as f32 * TILE_SIZE;
     let map_h = CLASSIC_MAP_HEIGHT as f32 * TILE_SIZE;
 
-    let scale_x = (VISIBLE_TILES_WIDE * TILE_SIZE) / 1280.0;
-    let scale_y = scale_x / Y_RATIO;
+    // Uniform scale — NO Y-compression. The 3/4 depth illusion comes
+    // entirely from the artwork (32x48 tiles, ellipsoidal entities, lighting).
+    let scale = (VISIBLE_TILES_WIDE * TILE_SIZE) / 1280.0;
 
     commands.spawn((
         Camera2d,
         Transform {
             translation: Vec3::new(map_w * 0.5, map_h * 0.5, 0.0),
-            scale: Vec3::new(scale_x, scale_y, 1.0),
+            scale: Vec3::splat(scale),
             ..default()
         },
     ));

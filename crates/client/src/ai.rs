@@ -126,12 +126,12 @@ pub fn ai_bot_system(
                             layout: sprites.bomb_layout.clone(),
                             index: 0,
                         }),
-                        anchor: Anchor::Center,
+                        anchor: Anchor::BottomLeft,
                         ..default()
                     },
                     Transform::from_xyz(
-                        my_x as f32 * TILE_SIZE + TILE_SIZE * 0.5,
-                        my_y as f32 * TILE_SIZE + TILE_SIZE * 0.5,
+                        my_x as f32 * TILE_SIZE,
+                        my_y as f32 * TILE_SIZE,
                         crate::rendering::Z_ENTITY_BASE,
                     ),
                     SpriteAnimation {

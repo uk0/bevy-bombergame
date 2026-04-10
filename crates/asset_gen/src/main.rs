@@ -292,18 +292,21 @@ fn generate_tileset(out: &Path) {
 }
 
 /// Ground tile 32x48 — rich green grass with 4-tone variation and detail
+/// Ground tile: seamlessly tileable flat grass. NO south-edge darkening.
+/// The ground is FLAT — only walls/bricks have visible front faces.
 fn draw_ground_tile(img: &mut RgbaImage, ox: i32, oy: i32) {
-    let grass_highlight = rgb(90, 180, 80);
-    let grass_light = rgb(72, 160, 64);
-    let grass_base = rgb(56, 140, 56);
-    let grass_shadow = rgb(40, 115, 45);
+    let grass_highlight = rgb(82, 170, 72);
+    let grass_light = rgb(66, 152, 58);
+    let grass_base = rgb(52, 136, 50);
+    let grass_shadow = rgb(42, 118, 44);
 
-    // Fill with 4-tone grass variation
+    // Uniform grass across all 48px — seamlessly tileable
     for y in 0..TILE_H as i32 {
         for x in 0..TILE as i32 {
-            let h = hash_pixel(x as u32, y as u32, 42);
+            // Use wrapping hash so edges match when tiled
+            let h = hash_pixel((x as u32).wrapping_add(1000), (y as u32).wrapping_add(1000), 42);
             let variation = h % 100;
-            let base = if variation < 15 {
+            let c = if variation < 15 {
                 grass_highlight
             } else if variation < 45 {
                 grass_light
@@ -312,49 +315,32 @@ fn draw_ground_tile(img: &mut RgbaImage, ox: i32, oy: i32) {
             } else {
                 grass_shadow
             };
-
-            // Darken the bottom 16 rows progressively for south-edge depth
-            let c = if y >= 32 {
-                let factor = ((y - 32) as f32) / 16.0;
-                let darken_amt = (factor * 40.0) as u8;
-                darken_color(base, darken_amt)
-            } else {
-                base
-            };
             set_pixel(img, ox + x, oy + y, c);
         }
     }
 
-    // Cross-hatch grass texture (subtle diagonal lines)
-    for y in 0..40i32 {
+    // Subtle grass blade texture (tiny 1px lighter dots scattered)
+    for y in 0..TILE_H as i32 {
         for x in 0..TILE as i32 {
-            if (x + y) % 8 == 0 {
-                blend_pixel(img, ox + x, oy + y, rgba(40, 120, 40, 30));
-            }
-            if (x - y + 32) % 8 == 0 {
-                blend_pixel(img, ox + x, oy + y, rgba(80, 170, 70, 20));
+            let h = hash_pixel(x as u32, y as u32, 77);
+            if h % 12 == 0 {
+                blend_pixel(img, ox + x, oy + y, rgba(80, 175, 65, 40));
             }
         }
     }
 
-    // Tiny flowers and pebbles (1-2px details)
-    let detail_seeds: [(u32, u32, u32); 8] = [
-        (3, 5, 10), (12, 8, 20), (25, 3, 30), (7, 18, 40),
-        (20, 14, 50), (15, 25, 60), (28, 20, 70), (5, 30, 80),
-    ];
-    for &(dx, dy, seed) in &detail_seeds {
-        let h = hash_pixel(dx, dy, seed);
-        let px = ox + dx as i32;
-        let py = oy + dy as i32;
+    // Tiny flowers and pebbles (sparse, no heavy patterns)
+    for i in 0..6u32 {
+        let dx = (hash_pixel(i, 0, 111) % 28 + 2) as i32;
+        let dy = (hash_pixel(i, 1, 222) % 44 + 2) as i32;
+        let h = hash_pixel(i, 2, 333);
+        let px = ox + dx;
+        let py = oy + dy;
         if h % 3 == 0 {
-            // Tiny flower
-            let flower_colors = [rgb(255, 80, 80), rgb(255, 200, 50), rgb(200, 80, 255), rgb(255, 150, 200)];
-            let fc = flower_colors[(h as usize / 3) % 4];
-            set_pixel(img, px, py, fc);
-            set_pixel(img, px + 1, py, darken_color(fc, 30));
-        } else {
-            // Pebble
-            set_pixel(img, px, py, rgb(130, 120, 100));
+            let flower_colors = [rgb(255, 90, 90), rgb(255, 210, 60), rgb(220, 100, 255)];
+            set_pixel(img, px, py, flower_colors[(h as usize / 3) % 3]);
+        } else if h % 5 == 0 {
+            set_pixel(img, px, py, rgb(125, 115, 95));
         }
     }
 

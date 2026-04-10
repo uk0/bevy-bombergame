@@ -16,17 +16,23 @@ use crate::components::*;
 // Camera setup
 // ===========================================================================
 
+/// Y-axis compression factor for 3/4 top-down 2.5D perspective.
+/// 0.75 means vertical distances appear 75% of horizontal → ~41° tilt illusion.
+pub const PERSPECTIVE_Y_RATIO: f32 = 0.75;
+
 pub fn setup_camera(mut commands: Commands) {
     let map_w = CLASSIC_MAP_WIDTH as f32 * TILE_SIZE;
     let map_h = CLASSIC_MAP_HEIGHT as f32 * TILE_SIZE;
     // Zoom in: show ~20 tiles wide in the viewport (player-centric view)
     let visible_tiles_wide = 20.0;
-    let scale = (visible_tiles_wide * TILE_SIZE) / 1280.0;
+    let scale_x = (visible_tiles_wide * TILE_SIZE) / 1280.0;
+    // Y scale is larger → camera sees more vertical space → vertical compression on screen
+    let scale_y = scale_x / PERSPECTIVE_Y_RATIO;
     commands.spawn((
         Camera2d,
         Transform {
             translation: Vec3::new(map_w * 0.5, map_h * 0.5, 0.0),
-            scale: Vec3::splat(scale),
+            scale: Vec3::new(scale_x, scale_y, 1.0),
             ..default()
         },
     ));
@@ -69,9 +75,8 @@ pub fn camera_follow_system(
     let new_pos = current.lerp(target, CAMERA_LERP_SPEED * dt);
 
     // Clamp camera to map boundaries so we never see outside the map
-    let cam_scale = cam_tf.scale.x;
-    let half_view_w = 1280.0 * cam_scale * 0.5;
-    let half_view_h = 960.0 * cam_scale * 0.5;
+    let half_view_w = 1280.0 * cam_tf.scale.x * 0.5;
+    let half_view_h = 960.0 * cam_tf.scale.y * 0.5;
     let map_w = CLASSIC_MAP_WIDTH as f32 * TILE_SIZE;
     let map_h = CLASSIC_MAP_HEIGHT as f32 * TILE_SIZE;
 

@@ -137,7 +137,7 @@ fn main() {
             .run_if(in_state(GamePhase::Playing)),
     );
 
-    // Playing systems — 3D rendering, camera, HUD
+    // Playing systems — 3D rendering + camera
     app.add_systems(
         Update,
         (
@@ -157,7 +157,17 @@ fn main() {
             rendering::explosion_animate_system,
             rendering::powerup_animate_system,
             rendering::bomb_pulse_system,
+        )
+            .run_if(in_state(GamePhase::Playing)),
+    );
+
+    // Playing systems — HUD + timer
+    app.add_systems(
+        Update,
+        (
             hud::update_hud,
+            hud::update_timer_display,
+            hud::game_timer_tick,
             hud::scoreboard_toggle,
             hud::kill_feed_fade,
         )

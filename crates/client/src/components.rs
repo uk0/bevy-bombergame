@@ -33,6 +33,29 @@ pub enum MenuButton {
     BattleRoyale,
 }
 
+/// Game round timer — countdown to end of match.
+#[derive(Resource)]
+pub struct GameRoundTimer {
+    pub remaining: f32,
+    pub total: f32,
+}
+
+impl GameRoundTimer {
+    pub fn new(seconds: f32) -> Self {
+        Self { remaining: seconds, total: seconds }
+    }
+    pub fn minutes_seconds(&self) -> (u32, u32) {
+        let secs = self.remaining.max(0.0) as u32;
+        (secs / 60, secs % 60)
+    }
+    pub fn is_finished(&self) -> bool {
+        self.remaining <= 0.0
+    }
+}
+
+#[derive(Component)]
+pub struct HudTimerText;
+
 #[derive(Component)]
 pub struct GameOverUi;
 

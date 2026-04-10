@@ -175,6 +175,32 @@ pub fn spawn_hud(commands: &mut Commands) {
         });
     });
 
+    // ---- Timer display (top-center) ----
+    commands.spawn((
+        HudTimerText,
+        Node {
+            position_type: PositionType::Absolute,
+            top: Val::Px(10.0),
+            left: Val::Percent(50.0),
+            margin: UiRect::left(Val::Px(-60.0)), // center the 120px wide text
+            width: Val::Px(120.0),
+            height: Val::Px(36.0),
+            justify_content: JustifyContent::Center,
+            align_items: AlignItems::Center,
+            border: UiRect::all(Val::Px(2.0)),
+            ..default()
+        },
+        BackgroundColor(Color::srgba(0.05, 0.03, 0.1, 0.85)),
+        BorderColor(HUD_BORDER),
+    )).with_children(|timer_box| {
+        timer_box.spawn((
+            HudTimerText,
+            Text::new("--:--"),
+            TextFont { font_size: 24.0, ..default() },
+            TextColor(TEXT_WHITE),
+        ));
+    });
+
     // ---- Kill feed container (top-right) ----
     commands.spawn((
         KillFeedRoot,
@@ -266,6 +292,108 @@ pub fn update_hud(
             **rtxt = String::new();
             **sptxt = String::new();
         }
+    }
+}
+
+// ===========================================================================
+// Timer display update
+// ===========================================================================
+
+pub fn update_timer_display(
+    timer: Option<Res<GameRoundTimer>>,
+    mut texts: Query<(&mut Text, &mut TextColor), With<HudTimerText>>,
+) {
+    for (mut text, mut color) in &mut texts {
+        if let Some(ref t) = timer {
+            let (m, s) = t.minutes_seconds();
+            **text = format!("{:02}:{:02}", m, s);
+            // Flash red when < 60 seconds
+            if t.remaining < 60.0 {
+                color.0 = TEXT_RED;
+            } else if t.remaining < 180.0 {
+                color.0 = TEXT_GOLD;
+            } else {
+                color.0 = TEXT_WHITE;
+            }
+        } else {
+            **text = "--:--".to_string();
+        }
+    }
+}
+
+/// Tick the game round timer down. Trigger game over when time expires.
+pub fn game_timer_tick(
+    time: Res<Time>,
+    mode: Res<State<GameMode>>,
+    mut timer: Option<ResMut<GameRoundTimer>>,
+    mut next_phase: ResMut<NextState<GamePhase>>,
+    mut commands: Commands,
+    go_ui: Query<Entity, With<GameOverUi>>,
+    players: Query<(&Player, &PlayerStats)>,
+) {
+    let Some(ref mut timer) = timer else { return };
+
+    // Tick for all playing modes (SP/MP/BR)
+    if *mode.get() == GameMode::Menu { return; }
+
+    timer.remaining -= time.delta_secs();
+
+    if timer.remaining <= 0.0 && go_ui.is_empty() {
+        timer.remaining = 0.0;
+
+        // Find winner (highest score)
+        let mut best: Option<(PlayerId, u32)> = None;
+        for (player, stats) in &players {
+            if best.is_none() || stats.score > best.unwrap().1 {
+                best = Some((player.id, stats.score));
+            }
+        }
+
+        let winner_text = if let Some((pid, score)) = best {
+            format!("TIME UP! Winner: P{} ({} pts)", pid.0, score)
+        } else {
+            "TIME UP!".to_string()
+        };
+
+        // Spawn game over UI
+        commands.spawn((
+            GameOverUi,
+            Node {
+                position_type: PositionType::Absolute,
+                width: Val::Percent(100.0),
+                height: Val::Percent(100.0),
+                justify_content: JustifyContent::Center,
+                align_items: AlignItems::Center,
+                ..default()
+            },
+            BackgroundColor(Color::srgba(0.0, 0.0, 0.0, 0.7)),
+            GlobalZIndex(80),
+        )).with_children(|parent| {
+            parent.spawn(Node {
+                flex_direction: FlexDirection::Column,
+                align_items: AlignItems::Center,
+                padding: UiRect::all(Val::Px(32.0)),
+                row_gap: Val::Px(12.0),
+                border: UiRect::all(Val::Px(3.0)),
+                ..default()
+            }).with_children(|panel| {
+                panel.spawn((
+                    Text::new("GAME OVER"),
+                    TextFont { font_size: 48.0, ..default() },
+                    TextColor(Color::srgb(1.0, 0.3, 0.2)),
+                ));
+                panel.spawn((
+                    Text::new(winner_text),
+                    TextFont { font_size: 24.0, ..default() },
+                    TextColor(TEXT_GOLD),
+                ));
+                panel.spawn((
+                    Text::new("[Q] Return to Menu"),
+                    TextFont { font_size: 18.0, ..default() },
+                    TextColor(Color::srgb(0.6, 0.6, 0.6)),
+                ));
+            });
+        });
     }
 }
 

@@ -61,20 +61,24 @@ pub fn setup_game(
     commands.remove_resource::<SpawnedTileSet>();
     commands.remove_resource::<BrHudState>();
     commands.remove_resource::<ShrinkingZone>();
+    commands.remove_resource::<GameRoundTimer>();
 
     let current_mode = *mode.get();
 
     match current_mode {
         GameMode::SinglePlayer => {
             setup_singleplayer(&mut commands, mats.as_deref(), game_meshes.as_deref());
+            commands.insert_resource(GameRoundTimer::new(600.0)); // 10 minutes
         }
         GameMode::ClassicMultiplayer => {
             setup_multiplayer(&mut commands, false);
+            commands.insert_resource(GameRoundTimer::new(600.0)); // 10 minutes
         }
         GameMode::BattleRoyale => {
             setup_multiplayer(&mut commands, true);
             commands.insert_resource(BrHudState::default());
             commands.insert_resource(ShrinkingZone::default());
+            commands.insert_resource(GameRoundTimer::new(900.0)); // 15 minutes
         }
         GameMode::Menu => {}
     }

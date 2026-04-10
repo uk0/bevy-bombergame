@@ -180,6 +180,31 @@ pub fn y_sort_system(
 }
 
 // ===========================================================================
+// Depth-based entity scaling (orthographic fallback mode)
+// Entities further from camera appear smaller, closer appear larger.
+// ===========================================================================
+
+pub fn depth_scale_system(
+    camera: Query<&Transform, With<Camera2d>>,
+    mut entities: Query<(&mut Transform, &YSorted), Without<Camera2d>>,
+) {
+    if crate::camera::USE_PERSPECTIVE {
+        return; // Perspective camera handles this natively
+    }
+    let Ok(cam_tf) = camera.get_single() else { return };
+    let cam_y = cam_tf.translation.y;
+    let view_range = TILE_RENDER_RADIUS as f32 * TILE_SIZE;
+
+    for (mut tf, _) in &mut entities {
+        let dy = tf.translation.y - cam_y;
+        let t = (dy / view_range).clamp(-1.0, 1.0);
+        // South (close): scale 1.12, North (far): scale 0.88
+        let depth_scale = 1.0 - t * 0.12;
+        tf.scale = Vec3::new(depth_scale, depth_scale, 1.0);
+    }
+}
+
+// ===========================================================================
 // Sprite animation
 // ===========================================================================
 

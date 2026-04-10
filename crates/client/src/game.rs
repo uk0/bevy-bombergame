@@ -159,7 +159,7 @@ fn setup_singleplayer(
 // ===========================================================================
 
 fn setup_multiplayer(commands: &mut Commands, is_br: bool) {
-    commands.connect_client();
+    // Connection is already established from the room list flow (menu.rs)
 
     if is_br {
         commands.insert_resource(BrHudState::default());

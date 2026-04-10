@@ -9,6 +9,7 @@ use rand::Rng;
 
 use lightyear::prelude::server::*;
 use lightyear::prelude::*;
+use lightyear::server::message::ReceiveMessage as ServerReceiveMessage;
 use lightyear::server::relevance::room::{RoomId, RoomManager};
 
 use bombergame_shared::{
@@ -32,6 +33,18 @@ const MAX_PLAYERS_BR: u32 = 1000;
 
 /// Interval (seconds) between ZoneUpdateMsg broadcasts.
 const ZONE_UPDATE_INTERVAL: f32 = 2.0;
+
+/// Timer duration for Classic Multiplayer rooms (10 minutes).
+const CLASSIC_TIMER_SECS: f32 = 600.0;
+
+/// Timer duration for Battle Royale rooms (15 minutes).
+const BR_TIMER_SECS: f32 = 900.0;
+
+/// Interval (seconds) between timer sync broadcasts to clients.
+const TIMER_SYNC_INTERVAL: f32 = 5.0;
+
+/// Minimum players required to auto-start a Classic room.
+const CLASSIC_MIN_START: u32 = 2;
 
 // Player colors for up to 8 players (classic mode)
 const NET_PLAYER_COLORS: [Color; 8] = [
@@ -82,6 +95,47 @@ impl Default for ZoneUpdateTimer {
     fn default() -> Self {
         Self(Timer::from_seconds(ZONE_UPDATE_INTERVAL, TimerMode::Repeating))
     }
+}
+
+// ---------------------------------------------------------------------------
+// Room / Lobby resources
+// ---------------------------------------------------------------------------
+
+/// Manages all game rooms on the server.
+#[derive(Resource)]
+struct ServerRooms {
+    rooms: HashMap<u32, ServerRoom>,
+    next_id: u32,
+    /// Maps ClientId -> room they're in (for fast lookup).
+    client_room: HashMap<ClientId, u32>,
+}
+
+impl Default for ServerRooms {
+    fn default() -> Self {
+        Self {
+            rooms: HashMap::new(),
+            next_id: 1,
+            client_room: HashMap::new(),
+        }
+    }
+}
+
+struct ServerRoom {
+    info: RoomInfo,
+    players: Vec<ClientId>,
+    timer_remaining: f32,
+    timer_total: f32,
+    timer_sync_cooldown: f32,
+    map_seed: u64,
+    map: Option<GameMap>,
+    spawn_points: Vec<GridPosition>,
+    /// Per-room alive tracking
+    alive_count: u32,
+    winner: Option<ClientId>,
+    /// Per-room color index
+    next_color_idx: usize,
+    /// Maps ClientId -> Entity for players in this room
+    client_entities: HashMap<ClientId, Entity>,
 }
 
 /// Marker: this player entity is a bot.
@@ -156,192 +210,401 @@ fn setup_map(mut commands: Commands, mode: Res<ActiveGameMode>) {
 }
 
 // ---------------------------------------------------------------------------
-// Connection handling
+// Default rooms + room request handling
 // ---------------------------------------------------------------------------
 
-fn handle_connections(
-    mut connect_events: EventReader<ConnectEvent>,
-    mut room: ResMut<GameRoom>,
-    mut server_map: ResMut<ServerMap>,
+fn setup_default_rooms(mut commands: Commands, mode: Res<ActiveGameMode>) {
+    let mut rooms = ServerRooms::default();
+    // Create one default room for the active mode
+    let room_id = rooms.next_id;
+    rooms.next_id += 1;
+
+    let (max_players, timer_total, mode_name) = match mode.0 {
+        GameMode::BattleRoyale => (MAX_PLAYERS_BR, BR_TIMER_SECS, "BR Arena"),
+        _ => (MAX_PLAYERS_CLASSIC, CLASSIC_TIMER_SECS, "Classic Room"),
+    };
+
+    let seed: u64 = rand::thread_rng().gen();
+    let mut map = match mode.0 {
+        GameMode::BattleRoyale => GameMap::generate_massive(seed),
+        _ => GameMap::generate_classic_with_seed(seed),
+    };
+    let spawns = map.spawn_positions_with_seed(max_players as usize, seed.wrapping_add(1));
+    for sp in &spawns {
+        map.clear_spawn_area(sp);
+    }
+
+    rooms.rooms.insert(room_id, ServerRoom {
+        info: RoomInfo {
+            id: room_id,
+            name: mode_name.to_string(),
+            mode: mode.0,
+            player_count: 0,
+            max_players,
+            status: RoomStatus::Waiting,
+        },
+        players: Vec::new(),
+        timer_remaining: timer_total,
+        timer_total,
+        timer_sync_cooldown: 0.0,
+        map_seed: seed,
+        map: Some(map),
+        spawn_points: spawns,
+        alive_count: 0,
+        winner: None,
+        next_color_idx: 0,
+        client_entities: HashMap::new(),
+    });
+
+    info!("Created default room '{}' (id={}) for mode {:?}", mode_name, room_id, mode.0);
+    commands.insert_resource(rooms);
+}
+
+fn handle_room_requests(
+    mut list_events: EventReader<ServerReceiveMessage<RoomListRequest>>,
+    mut create_events: EventReader<ServerReceiveMessage<CreateRoomRequest>>,
+    mut join_events: EventReader<ServerReceiveMessage<JoinRoomRequest>>,
+    mut server_rooms: ResMut<ServerRooms>,
+    mut game_room: ResMut<GameRoom>,
+    server_map: Res<ServerMap>,
     mut spawn_points: ResMut<ServerSpawnPoints>,
     mode: Res<ActiveGameMode>,
     mut commands: Commands,
     mut connection_manager: ResMut<ConnectionManager>,
     mut room_manager: ResMut<RoomManager>,
-    // Queries for cleaning up stale entities from previous game
+    // Queries for cleaning up stale entities when room starts fresh
     old_bombs: Query<Entity, With<Bomb>>,
     old_explosions: Query<Entity, (With<Explosion>, Without<Player>)>,
     old_powerups: Query<Entity, (With<Powerup>, Without<Player>)>,
     old_players: Query<Entity, (With<Player>, Without<Bomb>, Without<Powerup>)>,
 ) {
-    let max_players = match mode.0 {
-        GameMode::BattleRoyale => MAX_PLAYERS_BR,
-        _ => MAX_PLAYERS_CLASSIC,
-    };
-
-    for event in connect_events.read() {
-        let client_id = event.client_id;
-        info!("Client connected: {:?}", client_id);
-
-        if room.player_count >= max_players {
-            warn!("Server full, rejecting client {:?}", client_id);
-            continue;
-        }
-
-        // Regenerate map when first player connects OR when previous game ended.
-        // The winner check handles the case where disconnect hasn't been fully
-        // processed yet — the old game is over, so we must start fresh.
-        let needs_new_game = room.player_count == 0 || room.winner.is_some();
-        if needs_new_game {
-            // Despawn ALL stale entities from the previous game
-            for e in old_bombs.iter()
-                .chain(old_explosions.iter())
-                .chain(old_powerups.iter())
-                .chain(old_players.iter())
-            {
-                commands.entity(e).despawn();
-            }
-
-            let new_seed: u64 = rand::thread_rng().gen();
-            let mut new_map = match mode.0 {
-                GameMode::BattleRoyale => GameMap::generate_massive(new_seed),
-                _ => GameMap::generate_classic_with_seed(new_seed),
-            };
-            let new_spawns = new_map.spawn_positions_with_seed(max_players as usize, new_seed.wrapping_add(1));
-            for sp in &new_spawns {
-                new_map.clear_spawn_area(sp);
-            }
-            server_map.map = new_map;
-            server_map.seed = new_seed;
-            *spawn_points = ServerSpawnPoints(new_spawns);
-            room.winner = None;
-            room.player_count = 0;
-            room.alive_count = 0;
-            room.next_color_idx = 0;
-            room.client_entities.clear();
-            info!("New game started with seed {}", new_seed);
-        }
-
-        // Pick spawn position from pre-generated cached list
-        let spawn_idx = room.player_count as usize;
-        let spawn_pos = if spawn_idx < spawn_points.0.len() {
-            spawn_points.0[spawn_idx]
-        } else {
-            GridPosition::new(1, 1)
-        };
-
-        let color_idx = room.next_color_idx % NET_PLAYER_COLORS.len();
-        let color = NET_PLAYER_COLORS[color_idx];
-        room.next_color_idx += 1;
-
-        // For BR mode, use InterestManagement relevance; classic uses default (All)
-        // prediction: Single(client_id) => only the owning client gets a Predicted entity
-        // interpolation: AllExceptSingle(client_id) => everyone else gets Interpolated
-        // This prevents the owning client from seeing duplicate entities (Predicted + Interpolated)
-        let replicate = if mode.0 == GameMode::BattleRoyale {
-            Replicate {
-                relevance_mode: NetworkRelevanceMode::InterestManagement,
-                sync: SyncTarget {
-                    prediction: NetworkTarget::Single(client_id),
-                    interpolation: NetworkTarget::AllExceptSingle(client_id),
-                },
-                controlled_by: ControlledBy {
-                    target: NetworkTarget::Single(client_id),
-                    ..default()
-                },
-                ..default()
-            }
-        } else {
-            Replicate {
-                sync: SyncTarget {
-                    prediction: NetworkTarget::Single(client_id),
-                    interpolation: NetworkTarget::AllExceptSingle(client_id),
-                },
-                controlled_by: ControlledBy {
-                    target: NetworkTarget::Single(client_id),
-                    ..default()
-                },
-                ..default()
-            }
-        };
-
-        let chunk = spawn_pos.chunk();
-
-        // Spawn replicated player entity
-        let entity_cmd = commands.spawn((
-            replicate,
-            // Net components (replicated)
-            NetPlayerId(client_id),
-            NetPosition(Vec2::new(
-                spawn_pos.x as f32 * TILE_SIZE,
-                spawn_pos.y as f32 * TILE_SIZE,
-            )),
-            NetPlayerColor(color),
-            NetPlayerAlive(true),
-            NetBombRange(DEFAULT_BOMB_RANGE),
-            NetBombCount(DEFAULT_BOMB_COUNT),
-            NetPlayerSpeed(DEFAULT_SPEED),
-            NetPlayerDirection(Direction::Down),
-            // Server-side game components
-            Player {
-                id: PlayerId(client_id.to_bits() as u32),
-                direction: Direction::Down,
-                alive: true,
-            },
-            PlayerStats::default(),
-        ));
-
-        let entity = entity_cmd.id();
-
-        // Insert remaining components (split to avoid tuple size limit)
-        commands.entity(entity).insert((
-            TempEffects::default(),
-            GridPosition::new(spawn_pos.x, spawn_pos.y),
-            Velocity::default(),
-            Health::default(),
-            PlayerChunk(chunk.0, chunk.1),
-            MoveCooldown::default(),
-        ));
-
-        // In BR mode, add client and entity to AOI rooms (3x3 around spawn chunk)
-        if mode.0 == GameMode::BattleRoyale {
-            let rooms = surrounding_room_ids(chunk.0, chunk.1);
-            for rid in &rooms {
-                room_manager.add_client(client_id, *rid);
-                room_manager.add_entity(entity, *rid);
-            }
-        }
-
-        room.client_entities.insert(client_id, entity);
-        room.player_count += 1;
-        room.alive_count += 1;
-
-        // Send GameStartMsg to the new client
+    // Handle room list requests
+    for event in list_events.read() {
+        let client_id = event.from;
+        let rooms: Vec<RoomInfo> = server_rooms.rooms.values().map(|r| r.info.clone()).collect();
         let _ = connection_manager.send_message_to_target::<ReliableChannel, _>(
-            &GameStartMsg {
-                map_seed: server_map.seed,
-                map_width: server_map.map.width,
-                map_height: server_map.map.height,
-                player_count: room.player_count,
-                game_mode: mode.0,
+            &RoomListResponse { rooms },
+            NetworkTarget::Single(client_id),
+        );
+    }
+
+    // Handle create room requests
+    for event in create_events.read() {
+        let client_id = event.from;
+        let msg = &event.message;
+
+        let room_id = server_rooms.next_id;
+        server_rooms.next_id += 1;
+
+        let (max_players, timer_total) = match msg.mode {
+            GameMode::BattleRoyale => (MAX_PLAYERS_BR, BR_TIMER_SECS),
+            _ => (MAX_PLAYERS_CLASSIC, CLASSIC_TIMER_SECS),
+        };
+
+        let seed: u64 = rand::thread_rng().gen();
+        let mut map = match msg.mode {
+            GameMode::BattleRoyale => GameMap::generate_massive(seed),
+            _ => GameMap::generate_classic_with_seed(seed),
+        };
+        let spawns = map.spawn_positions_with_seed(max_players as usize, seed.wrapping_add(1));
+        for sp in &spawns {
+            map.clear_spawn_area(sp);
+        }
+
+        let room = ServerRoom {
+            info: RoomInfo {
+                id: room_id,
+                name: msg.name.clone(),
+                mode: msg.mode,
+                player_count: 0,
+                max_players,
+                status: RoomStatus::Waiting,
             },
+            players: Vec::new(),
+            timer_remaining: timer_total,
+            timer_total,
+            timer_sync_cooldown: 0.0,
+            map_seed: seed,
+            map: Some(map),
+            spawn_points: spawns,
+            alive_count: 0,
+            winner: None,
+            next_color_idx: 0,
+            client_entities: HashMap::new(),
+        };
+
+        info!("Room '{}' (id={}) created by {:?}", msg.name, room_id, client_id);
+        server_rooms.rooms.insert(room_id, room);
+
+        // Auto-join the creator
+        let _ = connection_manager.send_message_to_target::<ReliableChannel, _>(
+            &JoinRoomResponse { room_id, success: true },
+            NetworkTarget::Single(client_id),
+        );
+        join_player_to_room(&mut server_rooms, &mut game_room, &server_map, &mut spawn_points,
+                            &mode, &mut commands, &mut connection_manager, &mut room_manager,
+                            client_id, room_id,
+                            &old_bombs, &old_explosions, &old_powerups, &old_players);
+    }
+
+    // Handle join room requests
+    for event in join_events.read() {
+        let client_id = event.from;
+        let room_id = event.message.room_id;
+
+        let success = if let Some(room) = server_rooms.rooms.get(&room_id) {
+            room.info.player_count < room.info.max_players && room.info.status != RoomStatus::Finished
+        } else {
+            false
+        };
+
+        let _ = connection_manager.send_message_to_target::<ReliableChannel, _>(
+            &JoinRoomResponse { room_id, success },
             NetworkTarget::Single(client_id),
         );
 
-        // In BR mode, send current alive count to all
-        if mode.0 == GameMode::BattleRoyale {
+        if success {
+            join_player_to_room(&mut server_rooms, &mut game_room, &server_map, &mut spawn_points,
+                                &mode, &mut commands, &mut connection_manager, &mut room_manager,
+                                client_id, room_id,
+                                &old_bombs, &old_explosions, &old_powerups, &old_players);
+        }
+    }
+}
+
+/// Add a player to a specific room and spawn their entity.
+fn join_player_to_room(
+    server_rooms: &mut ServerRooms,
+    game_room: &mut GameRoom,
+    server_map: &ServerMap,
+    _spawn_points: &mut ServerSpawnPoints,
+    _mode: &ActiveGameMode,
+    commands: &mut Commands,
+    connection_manager: &mut ConnectionManager,
+    room_manager: &mut RoomManager,
+    client_id: ClientId,
+    room_id: u32,
+    _old_bombs: &Query<Entity, With<Bomb>>,
+    _old_explosions: &Query<Entity, (With<Explosion>, Without<Player>)>,
+    _old_powerups: &Query<Entity, (With<Powerup>, Without<Player>)>,
+    _old_players: &Query<Entity, (With<Player>, Without<Bomb>, Without<Powerup>)>,
+) {
+    // Remove from any previous room
+    if let Some(old_room_id) = server_rooms.client_room.remove(&client_id) {
+        if let Some(old_room) = server_rooms.rooms.get_mut(&old_room_id) {
+            old_room.players.retain(|c| *c != client_id);
+            old_room.info.player_count = old_room.players.len() as u32;
+        }
+    }
+
+    let room = match server_rooms.rooms.get_mut(&room_id) {
+        Some(r) => r,
+        None => return,
+    };
+
+    room.players.push(client_id);
+    room.info.player_count = room.players.len() as u32;
+    server_rooms.client_room.insert(client_id, room_id);
+
+    // Spawn player entity using room's map data
+    let spawn_idx = room.info.player_count.saturating_sub(1) as usize;
+    let spawn_pos = if spawn_idx < room.spawn_points.len() {
+        room.spawn_points[spawn_idx]
+    } else {
+        GridPosition::new(1, 1)
+    };
+
+    let color_idx = room.next_color_idx % NET_PLAYER_COLORS.len();
+    let color = NET_PLAYER_COLORS[color_idx];
+    room.next_color_idx += 1;
+
+    let replicate = if room.info.mode == GameMode::BattleRoyale {
+        Replicate {
+            relevance_mode: NetworkRelevanceMode::InterestManagement,
+            sync: SyncTarget {
+                prediction: NetworkTarget::Single(client_id),
+                interpolation: NetworkTarget::AllExceptSingle(client_id),
+            },
+            controlled_by: ControlledBy {
+                target: NetworkTarget::Single(client_id),
+                ..default()
+            },
+            ..default()
+        }
+    } else {
+        Replicate {
+            sync: SyncTarget {
+                prediction: NetworkTarget::Single(client_id),
+                interpolation: NetworkTarget::AllExceptSingle(client_id),
+            },
+            controlled_by: ControlledBy {
+                target: NetworkTarget::Single(client_id),
+                ..default()
+            },
+            ..default()
+        }
+    };
+
+    let chunk = spawn_pos.chunk();
+
+    let entity_cmd = commands.spawn((
+        replicate,
+        NetPlayerId(client_id),
+        NetPosition(Vec2::new(
+            spawn_pos.x as f32 * TILE_SIZE,
+            spawn_pos.y as f32 * TILE_SIZE,
+        )),
+        NetPlayerColor(color),
+        NetPlayerAlive(true),
+        NetBombRange(DEFAULT_BOMB_RANGE),
+        NetBombCount(DEFAULT_BOMB_COUNT),
+        NetPlayerSpeed(DEFAULT_SPEED),
+        NetPlayerDirection(Direction::Down),
+        Player {
+            id: PlayerId(client_id.to_bits() as u32),
+            direction: Direction::Down,
+            alive: true,
+        },
+        PlayerStats::default(),
+    ));
+
+    let entity = entity_cmd.id();
+
+    commands.entity(entity).insert((
+        TempEffects::default(),
+        GridPosition::new(spawn_pos.x, spawn_pos.y),
+        Velocity::default(),
+        Health::default(),
+        PlayerChunk(chunk.0, chunk.1),
+        MoveCooldown::default(),
+    ));
+
+    if room.info.mode == GameMode::BattleRoyale {
+        let aoi_rooms = surrounding_room_ids(chunk.0, chunk.1);
+        for rid in &aoi_rooms {
+            room_manager.add_client(client_id, *rid);
+            room_manager.add_entity(entity, *rid);
+        }
+    }
+
+    room.client_entities.insert(client_id, entity);
+    room.alive_count += 1;
+
+    // Also update the legacy GameRoom
+    game_room.client_entities.insert(client_id, entity);
+    game_room.player_count = game_room.client_entities.len() as u32;
+    game_room.alive_count += 1;
+
+    info!(
+        "Player {:?} joined room {} ('{}'), {}/{} players",
+        client_id, room_id, room.info.name, room.info.player_count, room.info.max_players
+    );
+
+    // Check if room should auto-start
+    let should_start = room.info.status == RoomStatus::Waiting && match room.info.mode {
+        GameMode::ClassicMultiplayer => room.info.player_count >= CLASSIC_MIN_START,
+        GameMode::BattleRoyale => room.info.player_count >= 1,
+        _ => false,
+    };
+
+    if should_start {
+        room.info.status = RoomStatus::Playing;
+        room.timer_remaining = room.timer_total;
+        room.timer_sync_cooldown = 0.0;
+
+        let map_seed = room.map_seed;
+        let map_width = room.map.as_ref().map(|m| m.width).unwrap_or(server_map.map.width);
+        let map_height = room.map.as_ref().map(|m| m.height).unwrap_or(server_map.map.height);
+
+        // Send GameStartMsg to all players in the room
+        for &pid in &room.players {
             let _ = connection_manager.send_message_to_target::<ReliableChannel, _>(
-                &AliveCountMsg {
-                    alive: room.alive_count,
-                    total: room.player_count,
+                &GameStartMsg {
+                    map_seed,
+                    map_width,
+                    map_height,
+                    player_count: room.info.player_count,
+                    game_mode: room.info.mode,
                 },
-                NetworkTarget::All,
+                NetworkTarget::Single(pid),
             );
         }
 
-        info!(
-            "Spawned player for client {:?} at ({}, {}), total players: {}",
-            client_id, spawn_pos.x, spawn_pos.y, room.player_count
+        info!("Room {} ('{}') started with {} players!", room_id, room.info.name, room.info.player_count);
+    }
+    // Note: for Classic rooms still in Waiting status, we intentionally
+    // don't send GameStartMsg yet — it will be sent when the room starts
+    // (i.e. when enough players join). This avoids the first player
+    // receiving a duplicate GameStartMsg that causes a visual reset.
+}
+
+// ---------------------------------------------------------------------------
+// Room timer ticking + sync
+// ---------------------------------------------------------------------------
+
+fn tick_room_timers(
+    time: Res<Time>,
+    mut server_rooms: ResMut<ServerRooms>,
+    mut connection_manager: ResMut<ConnectionManager>,
+) {
+    let dt = time.delta_secs();
+
+    for (room_id, room) in server_rooms.rooms.iter_mut() {
+        if room.info.status != RoomStatus::Playing {
+            continue;
+        }
+
+        room.timer_remaining -= dt;
+
+        // Timer sync broadcast
+        room.timer_sync_cooldown -= dt;
+        if room.timer_sync_cooldown <= 0.0 {
+            room.timer_sync_cooldown = TIMER_SYNC_INTERVAL;
+            for &pid in &room.players {
+                let _ = connection_manager.send_message_to_target::<ReliableChannel, _>(
+                    &TimerSyncMsg {
+                        remaining_secs: room.timer_remaining.max(0.0),
+                        total_secs: room.timer_total,
+                    },
+                    NetworkTarget::Single(pid),
+                );
+            }
+        }
+
+        // Timer expired
+        if room.timer_remaining <= 0.0 {
+            room.timer_remaining = 0.0;
+            room.info.status = RoomStatus::Finished;
+
+            for &pid in &room.players {
+                let _ = connection_manager.send_message_to_target::<ReliableChannel, _>(
+                    &GameOverMsg { winner_id: room.winner },
+                    NetworkTarget::Single(pid),
+                );
+            }
+            info!("Room {} ('{}') timer expired — game over!", room_id, room.info.name);
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Connection handling
+// ---------------------------------------------------------------------------
+
+fn handle_connections(
+    mut connect_events: EventReader<ConnectEvent>,
+    mut connection_manager: ResMut<ConnectionManager>,
+    server_rooms: Res<ServerRooms>,
+) {
+    for event in connect_events.read() {
+        let client_id = event.client_id;
+        info!("Client connected: {:?} — sending room list", client_id);
+
+        // Send room list to newly connected client so they can pick a room
+        let rooms: Vec<RoomInfo> = server_rooms.rooms.values().map(|r| r.info.clone()).collect();
+        let _ = connection_manager.send_message_to_target::<ReliableChannel, _>(
+            &RoomListResponse { rooms },
+            NetworkTarget::Single(client_id),
         );
     }
 }
@@ -349,32 +612,49 @@ fn handle_connections(
 fn handle_disconnections(
     mut disconnect_events: EventReader<DisconnectEvent>,
     mut room: ResMut<GameRoom>,
+    mut server_rooms: ResMut<ServerRooms>,
     mut commands: Commands,
-    mode: Res<ActiveGameMode>,
+    _mode: Res<ActiveGameMode>,
     mut connection_manager: ResMut<ConnectionManager>,
 ) {
     for event in disconnect_events.read() {
         let client_id = event.client_id;
         info!("Client disconnected: {:?}", client_id);
 
+        // Clean up from room system
+        if let Some(room_id) = server_rooms.client_room.remove(&client_id) {
+            if let Some(sr) = server_rooms.rooms.get_mut(&room_id) {
+                sr.players.retain(|c| *c != client_id);
+                sr.info.player_count = sr.players.len() as u32;
+                if let Some(entity) = sr.client_entities.remove(&client_id) {
+                    if let Some(mut ec) = commands.get_entity(entity) {
+                        ec.despawn();
+                    }
+                }
+                sr.alive_count = sr.alive_count.saturating_sub(1);
+
+                // BR mode: broadcast updated alive count
+                if sr.info.mode == GameMode::BattleRoyale {
+                    for &pid in &sr.players {
+                        let _ = connection_manager.send_message_to_target::<ReliableChannel, _>(
+                            &AliveCountMsg {
+                                alive: sr.alive_count,
+                                total: sr.info.player_count,
+                            },
+                            NetworkTarget::Single(pid),
+                        );
+                    }
+                }
+            }
+        }
+
+        // Legacy GameRoom cleanup
         if let Some(entity) = room.client_entities.remove(&client_id) {
-            // Despawn the player entity (lightyear RoomManager auto-cleans on despawn/disconnect)
             if let Some(mut ec) = commands.get_entity(entity) {
                 ec.despawn();
             }
             room.player_count = room.player_count.saturating_sub(1);
             room.alive_count = room.alive_count.saturating_sub(1);
-
-            // In BR mode, broadcast updated alive count
-            if mode.0 == GameMode::BattleRoyale {
-                let _ = connection_manager.send_message_to_target::<ReliableChannel, _>(
-                    &AliveCountMsg {
-                        alive: room.alive_count,
-                        total: room.player_count,
-                    },
-                    NetworkTarget::All,
-                );
-            }
         }
     }
 }
@@ -1366,11 +1646,11 @@ fn main() {
         .add_event::<PlayerDeathEvent>()
         .add_event::<BrickDestroyedEvent>()
         // Startup
-        .add_systems(Startup, (setup_map, start_server))
-        // Connection handling (Update)
+        .add_systems(Startup, (setup_map, setup_default_rooms, start_server))
+        // Connection + room handling (Update)
         .add_systems(
             Update,
-            (handle_connections, handle_disconnections),
+            (handle_connections, handle_disconnections, handle_room_requests, tick_room_timers),
         )
         // Game logic (FixedUpdate) -- shared between modes
         .add_systems(

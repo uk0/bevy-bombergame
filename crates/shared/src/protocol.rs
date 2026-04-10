@@ -160,6 +160,64 @@ pub struct BombPlacedMsg {
     pub fuse_secs: f32,
 }
 
+// ---------------------------------------------------------------------------
+// Room / Lobby messages
+// ---------------------------------------------------------------------------
+
+/// Client -> Server: request room list
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct RoomListRequest;
+
+/// Server -> Client: room list response
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct RoomListResponse {
+    pub rooms: Vec<RoomInfo>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct RoomInfo {
+    pub id: u32,
+    pub name: String,
+    pub mode: crate::components::GameMode,
+    pub player_count: u32,
+    pub max_players: u32,
+    pub status: RoomStatus,
+}
+
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq)]
+pub enum RoomStatus {
+    Waiting,
+    Playing,
+    Finished,
+}
+
+/// Client -> Server: create a room
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct CreateRoomRequest {
+    pub name: String,
+    pub mode: crate::components::GameMode,
+}
+
+/// Client -> Server: join a room
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct JoinRoomRequest {
+    pub room_id: u32,
+}
+
+/// Server -> Client: join room response
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct JoinRoomResponse {
+    pub room_id: u32,
+    pub success: bool,
+}
+
+/// Server -> Client: game timer sync (sent every 5 seconds)
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct TimerSyncMsg {
+    pub remaining_secs: f32,
+    pub total_secs: f32,
+}
+
 #[derive(Component, Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub struct NetPlayerDirection(pub crate::components::Direction);
 
@@ -230,6 +288,14 @@ impl Plugin for BomberProtocolPlugin {
         app.register_message::<KillFeedMsg>(ChannelDirection::ServerToClient);
         app.register_message::<AliveCountMsg>(ChannelDirection::ServerToClient);
         app.register_message::<BombPlacedMsg>(ChannelDirection::ServerToClient);
+
+        // Room / lobby messages
+        app.register_message::<RoomListRequest>(ChannelDirection::ClientToServer);
+        app.register_message::<RoomListResponse>(ChannelDirection::ServerToClient);
+        app.register_message::<CreateRoomRequest>(ChannelDirection::ClientToServer);
+        app.register_message::<JoinRoomRequest>(ChannelDirection::ClientToServer);
+        app.register_message::<JoinRoomResponse>(ChannelDirection::ServerToClient);
+        app.register_message::<TimerSyncMsg>(ChannelDirection::ServerToClient);
 
         // Channels
         app.add_channel::<ReliableChannel>(ChannelSettings {

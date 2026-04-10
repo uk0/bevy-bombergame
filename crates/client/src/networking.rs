@@ -590,3 +590,24 @@ pub fn mp_player_death_handler(
         }
     }
 }
+
+// ===========================================================================
+// Receive timer sync from server
+// ===========================================================================
+
+pub fn receive_timer_sync_msg(
+    mut events: EventReader<ReceiveMessage<TimerSyncMsg>>,
+    mut timer: Option<ResMut<GameRoundTimer>>,
+    mut commands: Commands,
+) {
+    for event in events.read() {
+        let msg = &event.message;
+        if let Some(ref mut t) = timer {
+            t.remaining = msg.remaining_secs;
+            t.total = msg.total_secs;
+        } else {
+            // If no timer exists yet, create one from server data
+            commands.insert_resource(GameRoundTimer::new(msg.total_secs));
+        }
+    }
+}

@@ -7,7 +7,10 @@ use bevy::prelude::*;
 use bevy::input::keyboard::KeyboardInput;
 use rand::Rng;
 
+use lightyear::prelude::client::*;
+
 use bombergame_shared::components::*;
+use bombergame_shared::protocol::*;
 
 use crate::assets::SfxAssets;
 use crate::components::*;
@@ -178,10 +181,11 @@ pub fn menu_input(
     sfx: Option<Res<SfxAssets>>,
     mut commands: Commands,
     existing_popup: Query<Entity, With<NicknamePopup>>,
+    room_popup: Query<Entity, With<RoomListUi>>,
     mut buttons: Query<(&Interaction, &MenuButton, &mut BackgroundColor), Changed<Interaction>>,
 ) {
-    // Don't process menu keys if nickname popup is open
-    if !existing_popup.is_empty() {
+    // Don't process menu keys if nickname popup or room list is open
+    if !existing_popup.is_empty() || !room_popup.is_empty() {
         return;
     }
 
@@ -319,9 +323,6 @@ pub fn nickname_popup_input(
     popup: Query<Entity, With<NicknamePopup>>,
     mut input_text: Query<&mut Text, With<NicknameInputText>>,
     mut nickname: Option<ResMut<LocalNickname>>,
-    pending_mode: Option<Res<PendingMultiplayerMode>>,
-    mut next_phase: ResMut<NextState<GamePhase>>,
-    mut next_mode: ResMut<NextState<GameMode>>,
 ) {
     if popup.is_empty() {
         return;
@@ -352,17 +353,18 @@ pub fn nickname_popup_input(
         **text = format!("> {}_", nickname.0);
     }
 
-    // Enter: confirm and connect
+    // Enter: confirm and show room list
     if keys.just_pressed(KeyCode::Enter) {
         if nickname.0.is_empty() {
             nickname.0 = format!("Player_{}", rand::thread_rng().gen_range(1000u32..9999));
         }
-        let mode = pending_mode.map(|m| m.0).unwrap_or(GameMode::ClassicMultiplayer);
-        next_mode.set(mode);
-        next_phase.set(GamePhase::Playing);
-        // Despawn popup
+        // Despawn nickname popup
         for e in &popup { commands.entity(e).despawn_recursive(); }
-        commands.remove_resource::<PendingMultiplayerMode>();
+        // Connect to the server (but don't enter Playing yet)
+        commands.connect_client();
+        // Show room list popup (still in Loading phase)
+        commands.insert_resource(WaitingForRoomList(true));
+        spawn_room_list_popup(&mut commands);
     }
 
     // Escape: cancel back to menu
@@ -386,11 +388,13 @@ pub fn ui_lifecycle_manager(
     death_popup: Query<Entity, With<DeathPopup>>,
     nickname_popup: Query<Entity, With<NicknamePopup>>,
     kill_feed_root: Query<Entity, With<KillFeedRoot>>,
+    room_list_ui: Query<Entity, With<RoomListUi>>,
 ) {
     let p = *phase.get();
     if p != GamePhase::Loading {
         for e in menu_ui.iter() { commands.entity(e).despawn_recursive(); }
         for e in nickname_popup.iter() { commands.entity(e).despawn_recursive(); }
+        for e in room_list_ui.iter() { commands.entity(e).despawn_recursive(); }
     }
     if p != GamePhase::GameOver {
         for e in go_ui.iter() { commands.entity(e).despawn_recursive(); }
@@ -399,5 +403,440 @@ pub fn ui_lifecycle_manager(
         for e in scoreboard_ui.iter() { commands.entity(e).despawn_recursive(); }
         for e in death_popup.iter() { commands.entity(e).despawn_recursive(); }
         for e in kill_feed_root.iter() { commands.entity(e).despawn_recursive(); }
+    }
+}
+
+// ===========================================================================
+// Room List Popup
+// ===========================================================================
+
+pub fn spawn_room_list_popup(commands: &mut Commands) {
+    commands.spawn((
+        RoomListUi,
+        Node {
+            position_type: PositionType::Absolute,
+            width: Val::Percent(100.0),
+            height: Val::Percent(100.0),
+            justify_content: JustifyContent::Center,
+            align_items: AlignItems::Center,
+            flex_direction: FlexDirection::Column,
+            ..default()
+        },
+        BackgroundColor(POPUP_BG),
+    )).with_children(|parent| {
+        parent.spawn((
+            Node {
+                flex_direction: FlexDirection::Column,
+                align_items: AlignItems::Center,
+                padding: UiRect::new(Val::Px(32.0), Val::Px(32.0), Val::Px(20.0), Val::Px(20.0)),
+                row_gap: Val::Px(8.0),
+                border: UiRect::all(Val::Px(3.0)),
+                min_width: Val::Px(440.0),
+                max_height: Val::Px(500.0),
+                ..default()
+            },
+            BackgroundColor(MENU_BG_INNER),
+            BorderColor(MENU_BORDER),
+        )).with_children(|panel| {
+            // Title
+            panel.spawn((
+                Text::new("LOBBY"),
+                TextFont { font_size: 30.0, ..default() },
+                TextColor(TITLE_COLOR),
+            ));
+
+            // Separator
+            panel.spawn((
+                Node {
+                    width: Val::Px(200.0),
+                    height: Val::Px(2.0),
+                    margin: UiRect::axes(Val::Px(0.0), Val::Px(4.0)),
+                    ..default()
+                },
+                BackgroundColor(MENU_BORDER),
+            ));
+
+            // Loading message (will be replaced by room list data)
+            panel.spawn((
+                Text::new("Connecting to server..."),
+                TextFont { font_size: 16.0, ..default() },
+                TextColor(HINT_COLOR),
+            ));
+
+            // Spacer
+            panel.spawn(Node { height: Val::Px(8.0), ..default() });
+
+            // Buttons row at the bottom
+            panel.spawn(Node {
+                flex_direction: FlexDirection::Row,
+                column_gap: Val::Px(8.0),
+                ..default()
+            }).with_children(|row| {
+                // CREATE ROOM button
+                row.spawn((
+                    CreateRoomBtn,
+                    Button,
+                    Node {
+                        width: Val::Px(130.0),
+                        height: Val::Px(36.0),
+                        justify_content: JustifyContent::Center,
+                        align_items: AlignItems::Center,
+                        border: UiRect::all(Val::Px(2.0)),
+                        ..default()
+                    },
+                    BackgroundColor(BTN_GREEN),
+                    BorderColor(BTN_BORDER),
+                )).with_children(|btn| {
+                    btn.spawn((
+                        Text::new("CREATE"),
+                        TextFont { font_size: 16.0, ..default() },
+                        TextColor(BTN_GREEN_TEXT),
+                    ));
+                });
+
+                // REFRESH button
+                row.spawn((
+                    RefreshRoomsBtn,
+                    Button,
+                    Node {
+                        width: Val::Px(110.0),
+                        height: Val::Px(36.0),
+                        justify_content: JustifyContent::Center,
+                        align_items: AlignItems::Center,
+                        border: UiRect::all(Val::Px(2.0)),
+                        ..default()
+                    },
+                    BackgroundColor(BTN_BLUE),
+                    BorderColor(BTN_BORDER),
+                )).with_children(|btn| {
+                    btn.spawn((
+                        Text::new("REFRESH"),
+                        TextFont { font_size: 16.0, ..default() },
+                        TextColor(BTN_BLUE_TEXT),
+                    ));
+                });
+
+                // BACK button
+                row.spawn((
+                    BackFromRoomsBtn,
+                    Button,
+                    Node {
+                        width: Val::Px(90.0),
+                        height: Val::Px(36.0),
+                        justify_content: JustifyContent::Center,
+                        align_items: AlignItems::Center,
+                        border: UiRect::all(Val::Px(2.0)),
+                        ..default()
+                    },
+                    BackgroundColor(BTN_RED),
+                    BorderColor(BTN_BORDER),
+                )).with_children(|btn| {
+                    btn.spawn((
+                        Text::new("BACK"),
+                        TextFont { font_size: 16.0, ..default() },
+                        TextColor(BTN_RED_TEXT),
+                    ));
+                });
+            });
+        });
+    });
+}
+
+// ===========================================================================
+// Receive room list from server and rebuild UI
+// ===========================================================================
+
+pub fn receive_room_list_response(
+    mut events: EventReader<ReceiveMessage<RoomListResponse>>,
+    mut commands: Commands,
+    room_ui: Query<Entity, With<RoomListUi>>,
+    mut waiting: Option<ResMut<WaitingForRoomList>>,
+    pending_mode: Option<Res<PendingMultiplayerMode>>,
+) {
+    for event in events.read() {
+        let rooms = &event.message.rooms;
+
+        if let Some(ref mut w) = waiting {
+            w.0 = false;
+        }
+
+        // Despawn old room list UI and rebuild
+        for e in room_ui.iter() {
+            commands.entity(e).despawn_recursive();
+        }
+
+        let pending = pending_mode.as_ref().map(|m| m.0);
+
+        commands.spawn((
+            RoomListUi,
+            Node {
+                position_type: PositionType::Absolute,
+                width: Val::Percent(100.0),
+                height: Val::Percent(100.0),
+                justify_content: JustifyContent::Center,
+                align_items: AlignItems::Center,
+                flex_direction: FlexDirection::Column,
+                ..default()
+            },
+            BackgroundColor(POPUP_BG),
+        )).with_children(|parent| {
+            parent.spawn((
+                Node {
+                    flex_direction: FlexDirection::Column,
+                    align_items: AlignItems::Center,
+                    padding: UiRect::new(Val::Px(32.0), Val::Px(32.0), Val::Px(20.0), Val::Px(20.0)),
+                    row_gap: Val::Px(6.0),
+                    border: UiRect::all(Val::Px(3.0)),
+                    min_width: Val::Px(440.0),
+                    max_height: Val::Px(500.0),
+                    ..default()
+                },
+                BackgroundColor(MENU_BG_INNER),
+                BorderColor(MENU_BORDER),
+            )).with_children(|panel| {
+                panel.spawn((
+                    Text::new("LOBBY"),
+                    TextFont { font_size: 30.0, ..default() },
+                    TextColor(TITLE_COLOR),
+                ));
+
+                panel.spawn((
+                    Node {
+                        width: Val::Px(200.0),
+                        height: Val::Px(2.0),
+                        margin: UiRect::axes(Val::Px(0.0), Val::Px(4.0)),
+                        ..default()
+                    },
+                    BackgroundColor(MENU_BORDER),
+                ));
+
+                // Filter rooms to match the pending mode (if set)
+                let filtered: Vec<_> = rooms.iter().filter(|r| {
+                    pending.map_or(true, |m| r.mode == m)
+                }).collect();
+
+                if filtered.is_empty() {
+                    panel.spawn((
+                        Text::new("No rooms available. Create one!"),
+                        TextFont { font_size: 16.0, ..default() },
+                        TextColor(HINT_COLOR),
+                    ));
+                } else {
+                    for room in &filtered {
+                        let status_str = match room.status {
+                            RoomStatus::Waiting => "WAITING",
+                            RoomStatus::Playing => "PLAYING",
+                            RoomStatus::Finished => "ENDED",
+                        };
+                        let mode_str = match room.mode {
+                            GameMode::ClassicMultiplayer => "Classic",
+                            GameMode::BattleRoyale => "BR",
+                            _ => "?",
+                        };
+                        let label = format!(
+                            "{} [{}] {}/{} {}",
+                            room.name, mode_str, room.player_count, room.max_players, status_str
+                        );
+
+                        let room_id = room.id;
+                        panel.spawn((
+                            RoomListEntry(room_id),
+                            Button,
+                            Node {
+                                width: Val::Px(380.0),
+                                height: Val::Px(34.0),
+                                justify_content: JustifyContent::Center,
+                                align_items: AlignItems::Center,
+                                border: UiRect::all(Val::Px(1.0)),
+                                margin: UiRect::axes(Val::Px(0.0), Val::Px(2.0)),
+                                ..default()
+                            },
+                            BackgroundColor(Color::srgba(0.1, 0.1, 0.2, 0.8)),
+                            BorderColor(Color::srgb(0.4, 0.4, 0.5)),
+                        )).with_children(|btn| {
+                            btn.spawn((
+                                Text::new(label),
+                                TextFont { font_size: 15.0, ..default() },
+                                TextColor(Color::srgb(0.85, 0.85, 0.9)),
+                            ));
+                        });
+                    }
+                }
+
+                panel.spawn(Node { height: Val::Px(8.0), ..default() });
+
+                // Buttons row
+                panel.spawn(Node {
+                    flex_direction: FlexDirection::Row,
+                    column_gap: Val::Px(8.0),
+                    ..default()
+                }).with_children(|row| {
+                    row.spawn((
+                        CreateRoomBtn,
+                        Button,
+                        Node {
+                            width: Val::Px(130.0),
+                            height: Val::Px(36.0),
+                            justify_content: JustifyContent::Center,
+                            align_items: AlignItems::Center,
+                            border: UiRect::all(Val::Px(2.0)),
+                            ..default()
+                        },
+                        BackgroundColor(BTN_GREEN),
+                        BorderColor(BTN_BORDER),
+                    )).with_children(|btn| {
+                        btn.spawn((
+                            Text::new("CREATE"),
+                            TextFont { font_size: 16.0, ..default() },
+                            TextColor(BTN_GREEN_TEXT),
+                        ));
+                    });
+
+                    row.spawn((
+                        RefreshRoomsBtn,
+                        Button,
+                        Node {
+                            width: Val::Px(110.0),
+                            height: Val::Px(36.0),
+                            justify_content: JustifyContent::Center,
+                            align_items: AlignItems::Center,
+                            border: UiRect::all(Val::Px(2.0)),
+                            ..default()
+                        },
+                        BackgroundColor(BTN_BLUE),
+                        BorderColor(BTN_BORDER),
+                    )).with_children(|btn| {
+                        btn.spawn((
+                            Text::new("REFRESH"),
+                            TextFont { font_size: 16.0, ..default() },
+                            TextColor(BTN_BLUE_TEXT),
+                        ));
+                    });
+
+                    row.spawn((
+                        BackFromRoomsBtn,
+                        Button,
+                        Node {
+                            width: Val::Px(90.0),
+                            height: Val::Px(36.0),
+                            justify_content: JustifyContent::Center,
+                            align_items: AlignItems::Center,
+                            border: UiRect::all(Val::Px(2.0)),
+                            ..default()
+                        },
+                        BackgroundColor(BTN_RED),
+                        BorderColor(BTN_BORDER),
+                    )).with_children(|btn| {
+                        btn.spawn((
+                            Text::new("BACK"),
+                            TextFont { font_size: 16.0, ..default() },
+                            TextColor(BTN_RED_TEXT),
+                        ));
+                    });
+                });
+            });
+        });
+    }
+}
+
+// ===========================================================================
+// Room list popup interaction — button clicks + keyboard
+// ===========================================================================
+
+pub fn room_list_popup_input(
+    mut commands: Commands,
+    room_ui: Query<Entity, With<RoomListUi>>,
+    keys: Res<ButtonInput<KeyCode>>,
+    pending_mode: Option<Res<PendingMultiplayerMode>>,
+    // Button interactions
+    join_btns: Query<(&Interaction, &RoomListEntry), Changed<Interaction>>,
+    create_btns: Query<&Interaction, (Changed<Interaction>, With<CreateRoomBtn>)>,
+    refresh_btns: Query<&Interaction, (Changed<Interaction>, With<RefreshRoomsBtn>)>,
+    back_btns: Query<&Interaction, (Changed<Interaction>, With<BackFromRoomsBtn>)>,
+    mut connection_manager: Option<ResMut<ConnectionManager>>,
+) {
+    if room_ui.is_empty() {
+        return;
+    }
+
+    // JOIN a room
+    for (interaction, entry) in &join_btns {
+        if *interaction == Interaction::Pressed {
+            if let Some(ref mut cm) = connection_manager {
+                let _ = cm.send_message::<ReliableChannel, _>(
+                    &JoinRoomRequest { room_id: entry.0 },
+                );
+            }
+        }
+    }
+
+    // CREATE room
+    for interaction in &create_btns {
+        if *interaction == Interaction::Pressed {
+            let mode = pending_mode.as_ref().map(|m| m.0).unwrap_or(GameMode::ClassicMultiplayer);
+            let name = format!("Room #{}", rand::thread_rng().gen_range(100u32..999));
+            if let Some(ref mut cm) = connection_manager {
+                let _ = cm.send_message::<ReliableChannel, _>(
+                    &CreateRoomRequest { name, mode },
+                );
+            }
+        }
+    }
+
+    // REFRESH
+    for interaction in &refresh_btns {
+        if *interaction == Interaction::Pressed {
+            if let Some(ref mut cm) = connection_manager {
+                let _ = cm.send_message::<ReliableChannel, _>(&RoomListRequest);
+            }
+        }
+    }
+
+    // BACK
+    let mut go_back = false;
+    for interaction in &back_btns {
+        if *interaction == Interaction::Pressed {
+            go_back = true;
+        }
+    }
+    if keys.just_pressed(KeyCode::Escape) {
+        go_back = true;
+    }
+
+    if go_back {
+        for e in room_ui.iter() {
+            commands.entity(e).despawn_recursive();
+        }
+        commands.disconnect_client();
+        commands.remove_resource::<PendingMultiplayerMode>();
+        commands.remove_resource::<WaitingForRoomList>();
+    }
+}
+
+// ===========================================================================
+// Receive join room response — transition to Playing on success
+// ===========================================================================
+
+pub fn receive_join_room_response(
+    mut events: EventReader<ReceiveMessage<JoinRoomResponse>>,
+    mut commands: Commands,
+    mut next_phase: ResMut<NextState<GamePhase>>,
+    mut next_mode: ResMut<NextState<GameMode>>,
+    pending_mode: Option<Res<PendingMultiplayerMode>>,
+    room_ui: Query<Entity, With<RoomListUi>>,
+) {
+    for event in events.read() {
+        let msg = &event.message;
+        if msg.success {
+            let mode = pending_mode.as_ref().map(|m| m.0).unwrap_or(GameMode::ClassicMultiplayer);
+            next_mode.set(mode);
+            next_phase.set(GamePhase::Playing);
+            // Despawn room list UI
+            for e in room_ui.iter() {
+                commands.entity(e).despawn_recursive();
+            }
+            commands.remove_resource::<PendingMultiplayerMode>();
+            commands.remove_resource::<WaitingForRoomList>();
+        }
     }
 }

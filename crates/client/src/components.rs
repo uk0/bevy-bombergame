@@ -140,6 +140,30 @@ pub struct NicknameInputText;
 #[derive(Component)]
 pub struct NicknameLabel;
 
+/// Root node for the room list popup UI.
+#[derive(Component)]
+pub struct RoomListUi;
+
+/// Marks a button that corresponds to a specific room to join.
+#[derive(Component)]
+pub struct RoomListEntry(pub u32);
+
+/// "Create Room" button in the room list popup.
+#[derive(Component)]
+pub struct CreateRoomBtn;
+
+/// "Refresh" button in the room list popup.
+#[derive(Component)]
+pub struct RefreshRoomsBtn;
+
+/// "Back" button in the room list popup.
+#[derive(Component)]
+pub struct BackFromRoomsBtn;
+
+/// Tracks whether the client is waiting for room data from the server.
+#[derive(Resource, Default)]
+pub struct WaitingForRoomList(pub bool);
+
 /// Knife attack cooldown component
 #[derive(Component)]
 pub struct KnifeAttack {

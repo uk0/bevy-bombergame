@@ -326,17 +326,23 @@ pub fn game_timer_tick(
     time: Res<Time>,
     mode: Res<State<GameMode>>,
     mut timer: Option<ResMut<GameRoundTimer>>,
-    mut next_phase: ResMut<NextState<GamePhase>>,
     mut commands: Commands,
     go_ui: Query<Entity, With<GameOverUi>>,
     players: Query<(&Player, &PlayerStats)>,
 ) {
     let Some(ref mut timer) = timer else { return };
 
-    // Tick for all playing modes (SP/MP/BR)
-    if *mode.get() == GameMode::Menu { return; }
-
-    timer.remaining -= time.delta_secs();
+    // Only tick the timer client-side for SinglePlayer.
+    // For MP/BR the server syncs the timer via TimerSyncMsg.
+    match *mode.get() {
+        GameMode::SinglePlayer => {
+            timer.remaining -= time.delta_secs();
+        }
+        GameMode::ClassicMultiplayer | GameMode::BattleRoyale => {
+            // Server-authoritative timer — don't tick locally
+        }
+        _ => return,
+    }
 
     if timer.remaining <= 0.0 && go_ui.is_empty() {
         timer.remaining = 0.0;

@@ -113,7 +113,13 @@ fn main() {
 
     // Menu systems
     app.add_systems(OnEnter(GamePhase::Loading), menu::setup_menu);
-    app.add_systems(Update, (menu::menu_input, menu::nickname_popup_input).run_if(in_state(GamePhase::Loading)));
+    app.add_systems(Update, (
+        menu::menu_input,
+        menu::nickname_popup_input,
+        menu::room_list_popup_input,
+        menu::receive_room_list_response,
+        menu::receive_join_room_response,
+    ).run_if(in_state(GamePhase::Loading)));
 
     // Game setup on entering Playing
     app.add_systems(OnEnter(GamePhase::Playing), game::setup_game);
@@ -194,6 +200,7 @@ fn main() {
             networking::receive_kill_feed_msg,
             networking::receive_alive_count_msg,
             networking::receive_bomb_placed_msg,
+            networking::receive_timer_sync_msg,
             networking::handle_predicted_spawn,
             networking::handle_interpolated_spawn,
             networking::sync_net_transforms,

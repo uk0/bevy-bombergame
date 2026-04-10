@@ -768,6 +768,141 @@ fn aa_circle_outline(img: &mut RgbaImage, cx: i32, cy: i32, r: i32, thickness: f
     }
 }
 
+/// Render a sphere with physically-based lighting at position (cx, cy) with radii (rx, ry).
+/// `base_color` is the sphere's material color.
+/// `light_dir` is normalized (lx, ly, lz) pointing TOWARD the light.
+/// `roughness` controls specular spread (0.0 = mirror, 1.0 = matte).
+/// `metallic` controls how much the specular reflects the base color vs white.
+/// `glow_color` is an optional inner glow color (for magical/energy items).
+/// `opacity` is overall sphere transparency (255 = opaque glass, 180 = translucent).
+fn pbr_sphere(
+    img: &mut RgbaImage,
+    cx: i32, cy: i32,
+    rx: i32, ry: i32,
+    base_color: (u8, u8, u8),
+    light_dir: (f32, f32, f32),
+    roughness: f32,
+    metallic: f32,
+    glow_color: Option<(u8, u8, u8)>,
+    opacity: u8,
+) {
+    if rx <= 0 || ry <= 0 { return; }
+    let rxf = rx as f32;
+    let ryf = ry as f32;
+    let ambient = 0.15_f32;
+
+    // Normalize light_dir just in case
+    let llen = (light_dir.0 * light_dir.0 + light_dir.1 * light_dir.1 + light_dir.2 * light_dir.2).sqrt().max(0.001);
+    let ld = (light_dir.0 / llen, light_dir.1 / llen, light_dir.2 / llen);
+
+    for dy in -(ry + 2)..=(ry + 2) {
+        for dx in -(rx + 2)..=(rx + 2) {
+            let nx = dx as f32 / rxf;
+            let ny = dy as f32 / ryf;
+            let r_sq = nx * nx + ny * ny;
+            if r_sq > 1.15 { continue; }
+
+            // Anti-aliased edge
+            let edge_alpha = if r_sq > 1.0 {
+                let d = r_sq.sqrt();
+                let aa = ((1.07 - d) / 0.07).clamp(0.0, 1.0);
+                if aa <= 0.0 { continue; }
+                aa
+            } else {
+                1.0
+            };
+
+            let nz_sq = (1.0 - (nx * nx + ny * ny).min(1.0)).max(0.0);
+            let nz = nz_sq.sqrt();
+
+            // 1. Diffuse (Lambert)
+            let n_dot_l = (nx * ld.0 + ny * ld.1 + nz * ld.2).max(0.0);
+            let diffuse = n_dot_l;
+
+            // 2. Specular (Blinn-Phong)
+            // view_dir = (0, 0, 1)
+            let hx = ld.0;
+            let hy = ld.1;
+            let hz = ld.2 + 1.0;
+            let h_len = (hx * hx + hy * hy + hz * hz).sqrt().max(0.001);
+            let hx = hx / h_len;
+            let hy = hy / h_len;
+            let hz = hz / h_len;
+            let spec_angle = (nx * hx + ny * hy + nz * hz).max(0.0);
+            let spec_power = 2.0 + (1.0 - roughness) * 60.0;
+            let specular = spec_angle.powf(spec_power);
+
+            // 3. Fresnel (rim light)
+            let fresnel = (1.0 - nz).powi(3) * 0.5;
+
+            // 4. Final color calculation
+            let br = base_color.0 as f32 / 255.0;
+            let bg = base_color.1 as f32 / 255.0;
+            let bb = base_color.2 as f32 / 255.0;
+
+            // Base lit color
+            let light_factor = ambient + diffuse * 0.7;
+            let mut fr = br * light_factor;
+            let mut fg = bg * light_factor;
+            let mut fb = bb * light_factor;
+
+            // Specular color: metallic uses base_color, dielectric uses white
+            if metallic > 0.5 {
+                fr += br * specular;
+                fg += bg * specular;
+                fb += bb * specular;
+            } else {
+                fr += specular;
+                fg += specular;
+                fb += specular;
+            }
+
+            // Rim / fresnel
+            let rim_r = (br * 0.5 + 0.5) * fresnel;
+            let rim_g = (bg * 0.5 + 0.5) * fresnel;
+            let rim_b = (bb * 0.5 + 0.5) * fresnel;
+            fr += rim_r;
+            fg += rim_g;
+            fb += rim_b;
+
+            // Inner glow
+            if let Some(gc) = glow_color {
+                let dist = r_sq.sqrt().min(1.0);
+                let glow_strength = (1.0 - dist) * 0.3;
+                fr += (gc.0 as f32 / 255.0) * glow_strength;
+                fg += (gc.1 as f32 / 255.0) * glow_strength;
+                fb += (gc.2 as f32 / 255.0) * glow_strength;
+            }
+
+            // Clamp and convert
+            let out_r = (fr * 255.0).clamp(0.0, 255.0) as u8;
+            let out_g = (fg * 255.0).clamp(0.0, 255.0) as u8;
+            let out_b = (fb * 255.0).clamp(0.0, 255.0) as u8;
+            let out_a = (opacity as f32 * edge_alpha).clamp(0.0, 255.0) as u8;
+
+            blend_pixel(img, cx + dx, cy + dy, rgba(out_r, out_g, out_b, out_a));
+        }
+    }
+
+    // Ground reflection: below the sphere, draw a faded vertically-flipped version
+    for rel_dy in 1..=3_i32 {
+        for dx in -rx..=rx {
+            let src_x = cx + dx;
+            let src_y = cy + ry - rel_dy;
+            let dst_y = cy + ry + rel_dy + 1;
+            if src_x >= 0 && src_x < img.width() as i32 && src_y >= 0 && src_y < img.height() as i32
+                && dst_y >= 0 && dst_y < img.height() as i32
+            {
+                let p = img.get_pixel(src_x as u32, src_y as u32);
+                let fade = (40_i32 - rel_dy * 10).max(0) as u8;
+                if fade > 0 && p[3] > 0 {
+                    blend_pixel(img, src_x, dst_y, rgba(p[0], p[1], p[2], fade));
+                }
+            }
+        }
+    }
+}
+
 /// Draw a barrel-shaped body (wider at center) with cylindrical shading and cloth texture.
 fn draw_barrel_body(
     img: &mut RgbaImage,
@@ -932,6 +1067,9 @@ fn draw_bomberman(
         }
         // Specular highlight on shoe top
         blend_pixel(img, sx + 1, sy, rgba(255, 255, 255, 50));
+        // White sneaker stripe
+        blend_pixel(img, sx + 1, sy, rgba(255, 255, 255, 100));
+        blend_pixel(img, sx + 2, sy, rgba(255, 255, 255, 80));
         // Dark sole line
         blend_pixel(img, sx + 1, sy + 1, rgba(0, 0, 0, 40));
         blend_pixel(img, sx + 2, sy + 1, rgba(0, 0, 0, 40));
@@ -972,9 +1110,10 @@ fn draw_bomberman(
     draw_barrel_body(img, cx, body_top, 8, 6,
         body_highlight, body_light, body_shadow);
 
-    // Collar line (darker where head shadow falls on body)
+    // Collar/neck shadow (darker where head shadow falls on body)
     for dx in -5i32..=5 {
-        blend_pixel(img, cx + dx, body_top, rgba(0, 0, 0, 30));
+        blend_pixel(img, cx + dx, body_top, rgba(0, 0, 0, 50));
+        blend_pixel(img, cx + dx, body_top + 1, rgba(0, 0, 0, 25));
     }
 
     // === BELT / WAISTBAND (5px tall, accent colored with buckle) ===
@@ -1002,20 +1141,24 @@ fn draw_bomberman(
     for dx in -belt_hw..=belt_hw {
         blend_pixel(img, cx + dx, belt_y + belt_h - 1, rgba(0, 0, 0, 45));
     }
-    // Belt buckle (2x3 brighter rectangle in center)
-    for dy in 1..4 {
-        for dx in -1i32..=1 {
-            let buckle_c = lighten_color(accent_light, 30);
-            set_pixel(img, cx + dx, belt_y + dy, buckle_c);
+    // Belt buckle (3x2 metallic square with highlight, visible in front+side)
+    let buckle_base = rgb(210, 200, 160);
+    let buckle_hi = rgb(245, 240, 220);
+    let buckle_shadow = rgb(170, 160, 125);
+    // Buckle outline (blended dark border)
+    for bdy in 0..4 {
+        for bdx in 0..5 {
+            blend_pixel(img, cx - 2 + bdx, belt_y + 1 + bdy, rgba(0, 0, 0, 80));
         }
     }
-    // Buckle outline
-    blend_pixel(img, cx - 2, belt_y + 1, rgba(0, 0, 0, 50));
-    blend_pixel(img, cx - 2, belt_y + 2, rgba(0, 0, 0, 50));
-    blend_pixel(img, cx - 2, belt_y + 3, rgba(0, 0, 0, 50));
-    blend_pixel(img, cx + 2, belt_y + 1, rgba(0, 0, 0, 50));
-    blend_pixel(img, cx + 2, belt_y + 2, rgba(0, 0, 0, 50));
-    blend_pixel(img, cx + 2, belt_y + 3, rgba(0, 0, 0, 50));
+    // Buckle fill (3 wide x 2 tall, centered)
+    fill_rect(img, cx - 1, belt_y + 2, 3, 2, buckle_base);
+    // Highlight on top row
+    set_pixel(img, cx - 1, belt_y + 2, buckle_hi);
+    set_pixel(img, cx, belt_y + 2, buckle_hi);
+    // Shadow on bottom row
+    set_pixel(img, cx, belt_y + 3, buckle_shadow);
+    set_pixel(img, cx + 1, belt_y + 3, buckle_shadow);
 
     // === ARMS (4px wide, 6px long, cylindrical with hands) ===
     let arm_top = body_top + 1;
@@ -1040,14 +1183,17 @@ fn draw_bomberman(
                 set_pixel(img, ax + dx, ay + dy, c);
             }
         }
-        // Hand (3x2 oval, skin colored)
-        let hx = ax;
+        // Hand (round filled circle, skin colored with shading)
+        let hx = ax + arm_w / 2;
         let hy = ay + arm_len;
-        fill_rect(img, hx - 1, hy - 1, (arm_w + 1) as u32, 3, rgb(0, 0, 0));
-        for dx in 0..3 {
-            set_pixel(img, hx + dx, hy, if dx == 0 { skin_light } else if dx == 1 { skin_mid } else { skin_shadow });
-            set_pixel(img, hx + dx, hy + 1, if dx == 0 { skin_mid } else { skin_shadow });
-        }
+        fill_circle(img, hx, hy, 3, rgb(0, 0, 0)); // outline
+        fill_circle(img, hx, hy, 2, skin_mid);
+        // Highlight upper-left
+        set_pixel(img, hx - 1, hy - 1, skin_light);
+        set_pixel(img, hx, hy - 1, skin_light);
+        // Shadow lower-right
+        set_pixel(img, hx + 1, hy + 1, skin_shadow);
+        set_pixel(img, hx, hy + 1, skin_shadow);
     };
 
     match dir {
@@ -1133,12 +1279,14 @@ fn draw_bomberman(
     blend_pixel(img, cx - 1, tip_cy + 2, rgba(0, 0, 0, 40));
     blend_pixel(img, cx + 1, tip_cy + 2, rgba(0, 0, 0, 40));
 
-    // Colored tip ball (radius 1 to stay in bounds, with mini shading)
+    // Colored tip ball (radius 2 for visibility, with mini shading)
     let tip_stops = [accent_light, accent_light, accent, accent_dark, darken_color(accent_dark, 20)];
     // Outline the tip
-    aa_circle_outline(img, cx, tip_cy, 2, 1.0);
-    // Fill with mini gradient
-    smooth_sphere(img, cx, tip_cy, 1, &tip_stops);
+    aa_circle_outline(img, cx, tip_cy, 3, 1.0);
+    // Fill with gradient sphere
+    smooth_sphere(img, cx, tip_cy, 2, &tip_stops);
+    // Mini specular dot on tip
+    blend_pixel(img, cx - 1, tip_cy - 1, rgba(255, 255, 255, 180));
 
     // === FACE DETAILS (direction-dependent) ===
     match dir {
@@ -1173,6 +1321,14 @@ fn draw_bomberman(
             set_pixel(img, cx + 3, eye_y, rgb(15, 15, 20));
             // Highlight
             set_pixel(img, cx + 2, eye_y - 1, rgb(255, 255, 255));
+
+            // Eyebrows (1px dark lines above each eye)
+            blend_pixel(img, cx - 4, eye_y - 2, rgba(60, 50, 40, 180));
+            blend_pixel(img, cx - 3, eye_y - 2, rgba(60, 50, 40, 200));
+            blend_pixel(img, cx - 2, eye_y - 2, rgba(60, 50, 40, 160));
+            blend_pixel(img, cx + 2, eye_y - 2, rgba(60, 50, 40, 160));
+            blend_pixel(img, cx + 3, eye_y - 2, rgba(60, 50, 40, 200));
+            blend_pixel(img, cx + 4, eye_y - 2, rgba(60, 50, 40, 180));
 
             // Mouth (small warm pink curve)
             set_pixel(img, cx - 1, head_cy + 3, rgb(195, 105, 85));
@@ -1214,6 +1370,10 @@ fn draw_bomberman(
             set_pixel(img, cx - 5, eye_y, rgb(15, 15, 20));
             // Highlight
             set_pixel(img, cx - 5, eye_y - 1, rgb(255, 255, 255));
+            // Eyebrow (1px dark line above eye)
+            blend_pixel(img, cx - 5, eye_y - 2, rgba(60, 50, 40, 180));
+            blend_pixel(img, cx - 4, eye_y - 2, rgba(60, 50, 40, 200));
+            blend_pixel(img, cx - 3, eye_y - 2, rgba(60, 50, 40, 160));
             // Mouth
             set_pixel(img, cx - 5, head_cy + 3, rgb(195, 105, 85));
             set_pixel(img, cx - 4, head_cy + 3, rgb(185, 95, 75));
@@ -1235,6 +1395,10 @@ fn draw_bomberman(
             set_pixel(img, cx + 5, eye_y, rgb(15, 15, 20));
             // Highlight
             set_pixel(img, cx + 5, eye_y - 1, rgb(255, 255, 255));
+            // Eyebrow (1px dark line above eye)
+            blend_pixel(img, cx + 3, eye_y - 2, rgba(60, 50, 40, 160));
+            blend_pixel(img, cx + 4, eye_y - 2, rgba(60, 50, 40, 200));
+            blend_pixel(img, cx + 5, eye_y - 2, rgba(60, 50, 40, 180));
             // Mouth
             set_pixel(img, cx + 4, head_cy + 3, rgb(185, 95, 75));
             set_pixel(img, cx + 5, head_cy + 3, rgb(195, 105, 85));
@@ -1605,73 +1769,38 @@ fn generate_powerups(out: &Path) {
     println!("  powerups.png ({} types)", count);
 }
 
-/// Powerup capsule: glowing 3D glass sphere with ground shadow and sparkles
+/// Powerup capsule: PBR glass sphere with ground shadow and reflections
 fn draw_powerup_capsule(img: &mut RgbaImage, ox: i32, oy: i32) {
     let cx = ox + 16;
-    let cy = oy + 15;
-    let r: i32 = 11;
+    let cy = oy + 14;
+    let rx = 11;
+    let ry = 10;
 
-    // ── Ground shadow (soft ellipse beneath sphere) ──
-    blend_ellipse(img, cx, oy + 28, 9, 2, rgba(0, 0, 0, 55));
-    blend_ellipse(img, cx, oy + 29, 7, 1, rgba(0, 0, 0, 35));
+    // Soft ground shadow
+    blend_ellipse(img, cx, cy + ry + 3, rx + 2, 3, rgba(0, 0, 0, 50));
 
-    // ── Outer glow halo (large semi-transparent) ──
-    let glow_r = r + 3;
-    for dy in -glow_r..=glow_r {
-        for dx in -glow_r..=glow_r {
-            let d = ((dx * dx + dy * dy) as f32).sqrt();
-            if d > glow_r as f32 || d < r as f32 { continue; }
-            let t = (d - r as f32) / 3.0;
-            let a = ((1.0 - t) * 40.0) as u8;
-            blend_pixel(img, cx + dx, cy + dy, rgba(200, 220, 255, a));
-        }
-    }
+    // Glass sphere with blue-white tint (PBR lit)
+    pbr_sphere(img, cx, cy, rx, ry,
+        (200, 210, 230),           // cool glass color
+        (-0.45, -0.55, 0.7),      // upper-left light
+        0.15,                      // very smooth/glossy
+        0.1,                       // non-metallic (glass)
+        Some((220, 230, 255)),     // subtle inner glow
+        220,                       // slightly translucent
+    );
 
-    // ── Glass sphere via smooth_sphere (neutral translucent) ──
-    let sphere_stops = [
-        rgb(255, 255, 255),        // highlight — bright white
-        rgb(220, 230, 245),        // light — pale blue-white
-        rgb(180, 195, 220),        // mid — cool glass
-        rgb(130, 145, 175),        // shadow — blue-gray
-        rgb(90, 100, 130),         // deep — dark blue-gray
-    ];
-    smooth_sphere(img, cx, cy, r, &sphere_stops);
+    // Anti-aliased black outline
+    aa_circle_outline(img, cx, cy, rx.max(ry), 1.2);
 
-    // ── Anti-aliased black outline ──
-    aa_circle_outline(img, cx, cy, r, 1.2);
-
-    // ── Specular highlight (bright white arc, upper-left) ──
-    // Small bright circle for specular spot
-    for dy in -3i32..=0 {
-        for dx in -3i32..=0 {
-            let d = ((dx * dx + dy * dy) as f32).sqrt();
-            if d > 2.8 { continue; }
-            let a = ((1.0 - d / 2.8) * 255.0) as u8;
-            blend_pixel(img, cx - 4 + dx, cy - 4 + dy, rgba(255, 255, 255, a));
-        }
-    }
-    // Secondary specular dot
-    blend_pixel(img, cx - 3, cy - 6, rgba(255, 255, 255, 200));
-
-    // ── Reflection arc (subtle bright curve, lower-right) ──
-    for i in 0..5i32 {
-        let rx = cx + 3 + i;
-        let ry = cy + 5 - i / 2;
-        let d = ((rx - cx) as f32).powi(2) + ((ry - cy) as f32).powi(2);
-        if d.sqrt() < r as f32 {
-            blend_pixel(img, rx, ry, rgba(200, 210, 240, 70));
-        }
-    }
-
-    // ── Sparkle particles (2-3 small white dots) ──
-    blend_pixel(img, cx - 6, cy - 8, rgba(255, 255, 255, 200));
-    blend_pixel(img, cx + 7, cy - 3, rgba(255, 255, 255, 160));
-    blend_pixel(img, cx + 4, cy - 9, rgba(255, 255, 255, 140));
+    // Sparkle particles
+    blend_pixel(img, cx - 5, cy - 7, rgba(255, 255, 255, 200));
+    blend_pixel(img, cx + 6, cy - 3, rgba(255, 255, 255, 160));
+    blend_pixel(img, cx + 3, cy - 8, rgba(255, 255, 255, 140));
 }
 
 fn draw_powerup_icon(img: &mut RgbaImage, ox: i32, oy: i32, kind: u32) {
     let cx = ox + 16;
-    let cy = oy + 12;
+    let cy = oy + 14;
 
     match kind {
         0 => draw_powerup_bombup(img, cx, cy),
@@ -1689,68 +1818,88 @@ fn draw_powerup_icon(img: &mut RgbaImage, ox: i32, oy: i32, kind: u32) {
 }
 
 fn draw_powerup_bombup(img: &mut RgbaImage, cx: i32, cy: i32) {
-    // Larger bomb body with smooth sphere shading
+    // Black bomb silhouette (r=5) centered in sphere
+    let bomb_cx = cx - 1;
+    let bomb_cy = cy + 1;
+    // Outline
+    fill_circle(img, bomb_cx, bomb_cy, 6, BLACK);
+    // Dark bomb body with shading
     let bomb_stops = [
-        rgb(110, 110, 128),
-        rgb(75, 75, 88),
-        rgb(50, 50, 62),
-        rgb(35, 35, 45),
-        rgb(20, 20, 28),
+        rgb(100, 100, 115),
+        rgb(65, 65, 78),
+        rgb(42, 42, 52),
+        rgb(28, 28, 35),
+        rgb(15, 15, 20),
     ];
-    smooth_sphere(img, cx - 1, cy + 1, 6, &bomb_stops);
-    aa_circle_outline(img, cx - 1, cy + 1, 6, 1.0);
+    smooth_sphere(img, bomb_cx, bomb_cy, 5, &bomb_stops);
 
     // Fuse stem
-    set_pixel(img, cx - 1, cy - 5, rgb(150, 110, 55));
-    set_pixel(img, cx, cy - 6, rgb(150, 110, 55));
-    set_pixel(img, cx + 1, cy - 7, rgb(150, 110, 55));
-    // Spark at fuse tip
-    blend_pixel(img, cx + 1, cy - 8, rgba(255, 230, 80, 240));
-    blend_pixel(img, cx + 2, cy - 8, rgba(255, 200, 40, 180));
-    blend_pixel(img, cx, cy - 8, rgba(255, 180, 30, 160));
+    set_pixel(img, bomb_cx, bomb_cy - 6, rgb(155, 115, 60));
+    set_pixel(img, bomb_cx + 1, bomb_cy - 7, rgb(140, 100, 50));
+    // Spark
+    blend_pixel(img, bomb_cx + 1, bomb_cy - 8, rgba(255, 230, 80, 240));
+    blend_pixel(img, bomb_cx + 2, bomb_cy - 8, rgba(255, 200, 40, 160));
 
-    // Green "+" sign (larger, with outline)
-    let plus_c = rgb(80, 255, 80);
-    fill_rect(img, cx + 4, cy - 4, 7, 1, BLACK);
-    fill_rect(img, cx + 6, cy - 6, 3, 5, BLACK);
-    fill_rect(img, cx + 5, cy - 3, 5, 1, plus_c);
-    fill_rect(img, cx + 5, cy - 4, 5, 1, lighten_color(plus_c, 30));
-    fill_rect(img, cx + 7, cy - 5, 1, 5, plus_c);
-    set_pixel(img, cx + 6, cy - 5, lighten_color(plus_c, 30));
+    // Red "+" symbol (larger, with outline)
+    let plus_c = rgb(255, 60, 60);
+    let plus_hi = rgb(255, 120, 120);
+    // Vertical bar
+    fill_rect(img, cx + 4, cy - 4, 3, 7, BLACK);
+    fill_rect(img, cx + 4, cy - 3, 3, 5, plus_c);
+    set_pixel(img, cx + 5, cy - 3, plus_hi);
+    // Horizontal bar
+    fill_rect(img, cx + 2, cy - 2, 7, 3, BLACK);
+    fill_rect(img, cx + 3, cy - 1, 5, 1, plus_c);
+    fill_rect(img, cx + 3, cy - 2, 5, 1, plus_hi);
+    fill_rect(img, cx + 3, cy, 5, 1, darken_color(plus_c, 40));
 }
 
 fn draw_powerup_fireup(img: &mut RgbaImage, cx: i32, cy: i32) {
-    // Larger volumetric flame with per-pixel gradient
+    // Multi-layered flame: outer red tips, orange middle, yellow core, white center
     let flame_cx = cx as f32;
-    let flame_cy = (cy + 2) as f32;
-    let flame_rx = 7.0_f32;
-    let flame_ry = 10.0_f32;
+    let flame_cy = (cy + 1) as f32;
+    let flame_rx = 6.0_f32;
+    let flame_ry = 9.0_f32;
+
+    // Black outline pass
+    for dy in -9i32..=5 {
+        for dx in -7i32..=7 {
+            let px = cx + dx;
+            let py = cy + dy;
+            let fx = (px as f32 - flame_cx) / (flame_rx + 1.0);
+            let fy = (py as f32 - flame_cy) / (flame_ry + 1.0);
+            let shape_factor = 1.0 + fy * 0.35;
+            let d = (fx * fx * shape_factor.max(0.3) + fy * fy).sqrt();
+            if d <= 1.05 && d > 0.75 {
+                set_pixel(img, px, py, BLACK);
+            }
+        }
+    }
 
     let stops = [
-        rgb(255, 255, 240),  // white core
-        rgb(255, 230, 60),   // yellow
-        rgb(255, 150, 20),   // orange
-        rgb(220, 50, 10),    // red
-        rgba(140, 20, 0, 0), // transparent
+        rgb(255, 255, 245),  // white-hot core
+        rgb(255, 240, 80),   // bright yellow
+        rgb(255, 170, 30),   // orange
+        rgb(230, 60, 15),    // red
+        rgba(160, 25, 0, 0), // transparent
     ];
 
-    for dy in -10i32..=6 {
-        for dx in -7i32..=7 {
+    for dy in -9i32..=5 {
+        for dx in -6i32..=6 {
             let px = cx + dx;
             let py = cy + dy;
             let fx = (px as f32 - flame_cx) / flame_rx;
             let fy = (py as f32 - flame_cy) / flame_ry;
-            // Flame shape: taller top, wider bottom
-            let shape_factor = 1.0 + fy * 0.3; // narrower at top
+            let shape_factor = 1.0 + fy * 0.35;
             let d = (fx * fx * shape_factor.max(0.3) + fy * fy).sqrt();
-            if d > 1.1 { continue; }
+            if d > 1.0 { continue; }
 
             let noise = (hash_pixel(px as u32, py as u32, 42) % 80) as f32 / 400.0;
             let t = (d + noise).clamp(0.0, 1.0);
             let mut c = multi_lerp(t, &stops);
 
-            if d > 0.9 {
-                let fade = ((1.1 - d) / 0.2).clamp(0.0, 1.0);
+            if d > 0.85 {
+                let fade = ((1.0 - d) / 0.15).clamp(0.0, 1.0);
                 c[3] = (c[3] as f32 * fade) as u8;
             }
             if c[3] > 0 {
@@ -1759,66 +1908,71 @@ fn draw_powerup_fireup(img: &mut RgbaImage, cx: i32, cy: i32) {
         }
     }
 
+    // White center dot
+    blend_pixel(img, cx, cy, rgba(255, 255, 255, 220));
+    blend_pixel(img, cx, cy - 1, rgba(255, 255, 240, 180));
+
     // Flame tip flickers
-    blend_pixel(img, cx, cy - 8, rgba(255, 120, 10, 180));
-    blend_pixel(img, cx - 1, cy - 9, rgba(220, 50, 10, 120));
-    blend_pixel(img, cx + 1, cy - 7, rgba(255, 80, 0, 140));
+    blend_pixel(img, cx, cy - 8, rgba(255, 120, 10, 200));
+    blend_pixel(img, cx - 1, cy - 9, rgba(230, 55, 10, 140));
+    blend_pixel(img, cx + 1, cy - 7, rgba(255, 90, 0, 160));
 }
 
 fn draw_powerup_speedup(img: &mut RgbaImage, cx: i32, cy: i32) {
-    // Larger boot with cylinder-shaded shaft and detailed sole
-    let boot_hi = rgb(120, 175, 255);
-    let boot_c = rgb(65, 130, 230);
-    let boot_dark = rgb(35, 80, 170);
-    let boot_deep = rgb(20, 55, 130);
-    let sole = rgb(50, 45, 38);
+    // Running boot/shoe shape with cyan speed lines trailing behind
+    let boot_hi = rgb(130, 180, 255);
+    let boot_c = rgb(70, 135, 235);
+    let boot_dark = rgb(40, 85, 175);
+    let sole_c = rgb(55, 50, 42);
 
-    // Boot shaft (taller, outlined, cylindrical shading)
-    fill_rect(img, cx - 5, cy - 7, 8, 10, BLACK);
-    shade_rect_cylinder(img, cx - 4, cy - 6, 6, 8, boot_hi, boot_c, boot_dark);
+    // Boot shaft outline + fill (cylindrical shading)
+    fill_rect(img, cx - 3, cy - 6, 7, 9, BLACK);
+    shade_rect_cylinder(img, cx - 2, cy - 5, 5, 7, boot_hi, boot_c, boot_dark);
     // Top rim highlight
-    fill_rect(img, cx - 4, cy - 6, 6, 1, lighten_color(boot_hi, 20));
+    fill_rect(img, cx - 2, cy - 5, 5, 1, lighten_color(boot_hi, 25));
 
-    // Boot toe (wider)
-    fill_rect(img, cx - 5, cy + 2, 13, 4, BLACK);
-    fill_rect(img, cx - 4, cy + 2, 11, 3, boot_c);
-    fill_rect(img, cx - 4, cy + 2, 11, 1, boot_hi);
-    fill_rect(img, cx + 5, cy + 3, 2, 2, boot_dark);
-    set_pixel(img, cx + 6, cy + 2, boot_deep);
+    // Boot toe (wider, forward-facing)
+    fill_rect(img, cx - 3, cy + 2, 10, 4, BLACK);
+    fill_rect(img, cx - 2, cy + 2, 8, 3, boot_c);
+    fill_rect(img, cx - 2, cy + 2, 8, 1, boot_hi);
+    fill_rect(img, cx + 4, cy + 3, 2, 2, boot_dark);
 
-    // Sole (thick, dark)
-    fill_rect(img, cx - 5, cy + 5, 13, 3, BLACK);
-    fill_rect(img, cx - 4, cy + 5, 11, 2, sole);
-    fill_rect(img, cx - 4, cy + 5, 11, 1, lighten_color(sole, 15));
-    // Sole tread marks
-    for i in 0..4 {
-        set_pixel(img, cx - 3 + i * 3, cy + 6, darken_color(sole, 20));
+    // Sole
+    fill_rect(img, cx - 3, cy + 5, 10, 2, BLACK);
+    fill_rect(img, cx - 2, cy + 5, 8, 1, sole_c);
+    // Tread marks
+    for i in 0..3 {
+        set_pixel(img, cx - 1 + i * 3, cy + 5, darken_color(sole_c, 20));
     }
 
-    // Speed lines (cyan, glowing)
-    let line_c = rgba(100, 220, 255, 220);
-    let line_fade = rgba(80, 180, 255, 120);
-    fill_rect(img, cx - 11, cy - 3, 5, 1, BLACK);
-    for dx in 0..5 { blend_pixel(img, cx - 11 + dx, cy - 3, line_c); }
-    for dx in 0..6 { blend_pixel(img, cx - 12 + dx, cy + 1, line_c); }
-    for dx in 0..4 { blend_pixel(img, cx - 10 + dx, cy + 5, line_fade); }
+    // Speed lines trailing behind (cyan, glowing)
+    let line_c = rgba(100, 225, 255, 220);
+    let line_mid = rgba(80, 200, 255, 160);
+    let line_fade = rgba(60, 180, 255, 100);
+    // Three lines at different heights
+    for dx in 0..4 { blend_pixel(img, cx - 8 + dx, cy - 3, line_c); }
+    for dx in 0..3 { blend_pixel(img, cx - 11 + dx, cy - 3, line_fade); }
+    for dx in 0..5 { blend_pixel(img, cx - 9 + dx, cy + 1, line_mid); }
+    for dx in 0..3 { blend_pixel(img, cx - 12 + dx, cy + 1, line_fade); }
+    for dx in 0..3 { blend_pixel(img, cx - 7 + dx, cy + 4, line_fade); }
 }
 
 fn draw_powerup_shield(img: &mut RgbaImage, cx: i32, cy: i32) {
-    // Larger shield with smooth gradient shading
-    let shield_hi = rgb(180, 210, 255);
-    let shield_light = rgb(120, 160, 245);
-    let shield_mid = rgb(80, 115, 210);
-    let shield_shadow = rgb(50, 80, 180);
-    let shield_deep = rgb(30, 55, 140);
+    // Kite-shaped shield with metallic blue gradient and white star emblem
+    let shield_hi = rgb(185, 215, 255);
+    let shield_light = rgb(125, 165, 248);
+    let shield_mid = rgb(85, 120, 215);
+    let shield_shadow = rgb(55, 85, 185);
+    let shield_deep = rgb(35, 60, 145);
 
-    // Shield shape (larger, more pointed bottom)
+    // Kite shield shape: half-width for each row
     let shield_shape = |dy: i32| -> i32 {
-        if dy < -5 { 6 }
+        if dy < -6 { 5 }
+        else if dy < -3 { 7 }
         else if dy < 0 { 7 }
         else if dy < 3 { 7 - dy }
-        else if dy < 6 { (8 - dy).max(1) }
-        else if dy == 6 { 1 }
+        else if dy < 7 { (8 - dy).max(1) }
+        else if dy == 7 { 1 }
         else { 0 }
     };
 
@@ -1832,22 +1986,22 @@ fn draw_powerup_shield(img: &mut RgbaImage, cx: i32, cy: i32) {
         }
     }
 
-    // Fill with smooth gradient shading (light from upper-left)
+    // Fill with metallic gradient shading
     for dy in -7i32..=7 {
         let hw = shield_shape(dy);
         if hw <= 0 { continue; }
         for dx in -hw..=hw {
             let nx = dx as f32 / hw.max(1) as f32;
             let ny = dy as f32 / 7.0;
-            let light_dot = -0.65 * nx + -0.65 * ny;
+            let light_dot = -0.6 * nx + -0.6 * ny;
             let c = if light_dot > 0.5 {
                 shield_hi
             } else if light_dot > 0.15 {
                 mix_color(shield_light, shield_hi, (light_dot - 0.15) / 0.35)
-            } else if light_dot > -0.2 {
-                mix_color(shield_mid, shield_light, (light_dot + 0.2) / 0.35)
-            } else if light_dot > -0.5 {
-                mix_color(shield_shadow, shield_mid, (light_dot + 0.5) / 0.3)
+            } else if light_dot > -0.15 {
+                mix_color(shield_mid, shield_light, (light_dot + 0.15) / 0.3)
+            } else if light_dot > -0.45 {
+                mix_color(shield_shadow, shield_mid, (light_dot + 0.45) / 0.3)
             } else {
                 shield_deep
             };
@@ -1855,80 +2009,83 @@ fn draw_powerup_shield(img: &mut RgbaImage, cx: i32, cy: i32) {
         }
     }
 
-    // White cross/star emblem (larger)
+    // White star/cross emblem (centered)
     let emblem = rgb(255, 255, 255);
-    let emblem_glow = rgba(255, 255, 255, 180);
-    fill_rect(img, cx - 1, cy - 4, 3, 7, emblem);
-    fill_rect(img, cx - 3, cy - 2, 7, 3, emblem);
-    // Glow around emblem
-    blend_pixel(img, cx - 2, cy - 3, emblem_glow);
-    blend_pixel(img, cx + 2, cy - 3, emblem_glow);
-    blend_pixel(img, cx - 4, cy - 1, emblem_glow);
-    blend_pixel(img, cx + 4, cy - 1, emblem_glow);
-    blend_pixel(img, cx - 2, cy + 1, emblem_glow);
-    blend_pixel(img, cx + 2, cy + 1, emblem_glow);
-    blend_pixel(img, cx, cy + 3, emblem_glow);
+    let emblem_shadow = rgba(200, 210, 240, 200);
+    // Vertical bar
+    fill_rect(img, cx - 1, cy - 3, 3, 6, emblem);
+    // Horizontal bar
+    fill_rect(img, cx - 3, cy - 1, 7, 3, emblem);
+    // Shadow on emblem lower-right
+    set_pixel(img, cx + 1, cy + 2, emblem_shadow);
+    set_pixel(img, cx + 3, cy + 1, emblem_shadow);
 
     // Specular highlight on upper-left
-    blend_pixel(img, cx - 4, cy - 5, rgba(255, 255, 255, 200));
-    blend_pixel(img, cx - 5, cy - 4, rgba(255, 255, 255, 150));
+    blend_pixel(img, cx - 4, cy - 5, rgba(255, 255, 255, 220));
+    blend_pixel(img, cx - 5, cy - 4, rgba(255, 255, 255, 170));
+    blend_pixel(img, cx - 3, cy - 6, rgba(255, 255, 255, 140));
 }
 
 fn draw_powerup_megabomb(img: &mut RgbaImage, cx: i32, cy: i32) {
-    // Large bomb with smooth sphere shading (bigger than bombup)
-    let bomb_stops = [
-        rgb(120, 115, 135),
-        rgb(80, 78, 95),
-        rgb(55, 52, 68),
-        rgb(38, 35, 50),
-        rgb(22, 20, 32),
-    ];
-    smooth_sphere(img, cx, cy + 1, 8, &bomb_stops);
-    aa_circle_outline(img, cx, cy + 1, 8, 1.2);
+    // Bigger bomb with "!!" in red, slight glow around it
+    // Glow aura
+    blend_circle(img, cx, cy + 1, 10, rgba(255, 100, 50, 30));
 
-    // Fuse stem (thicker)
-    fill_rect(img, cx - 1, cy - 8, 3, 2, BLACK);
+    // Large bomb body
+    fill_circle(img, cx, cy + 1, 8, BLACK);
+    let bomb_stops = [
+        rgb(115, 112, 130),
+        rgb(78, 75, 92),
+        rgb(52, 50, 65),
+        rgb(35, 33, 48),
+        rgb(20, 18, 30),
+    ];
+    smooth_sphere(img, cx, cy + 1, 7, &bomb_stops);
+
+    // Fuse stem (thick)
+    fill_rect(img, cx - 1, cy - 7, 3, 2, BLACK);
     set_pixel(img, cx, cy - 7, rgb(160, 120, 60));
     set_pixel(img, cx - 1, cy - 7, rgb(140, 100, 50));
     set_pixel(img, cx + 1, cy - 7, rgb(140, 100, 50));
-    // Spark at fuse (big, threatening)
-    blend_pixel(img, cx, cy - 9, rgba(255, 240, 100, 255));
-    blend_pixel(img, cx - 1, cy - 9, rgba(255, 200, 50, 200));
-    blend_pixel(img, cx + 1, cy - 9, rgba(255, 200, 50, 200));
-    blend_pixel(img, cx, cy - 10, rgba(255, 160, 30, 150));
+    // Big threatening spark
+    blend_pixel(img, cx, cy - 8, rgba(255, 240, 100, 255));
+    blend_pixel(img, cx - 1, cy - 8, rgba(255, 200, 50, 200));
+    blend_pixel(img, cx + 1, cy - 8, rgba(255, 200, 50, 200));
+    blend_pixel(img, cx, cy - 9, rgba(255, 160, 30, 150));
 
-    // Yellow "!" danger mark (larger)
-    let exc = rgb(255, 255, 80);
-    let exc_out = rgb(200, 180, 40);
-    fill_rect(img, cx - 2, cy - 4, 4, 1, BLACK);
-    fill_rect(img, cx - 2, cy + 3, 4, 1, BLACK);
-    fill_rect(img, cx - 1, cy - 4, 3, 6, exc);
-    fill_rect(img, cx - 1, cy - 4, 3, 1, lighten_color(exc, 30));
-    fill_rect(img, cx - 1, cy + 3, 3, 2, exc);
-    // Outline on "!"
-    set_pixel(img, cx - 2, cy - 3, exc_out);
-    set_pixel(img, cx + 2, cy - 3, exc_out);
+    // Red "!!" on bomb face
+    let exc_c = rgb(255, 60, 60);
+    let exc_hi = rgb(255, 130, 130);
+    // First "!"
+    fill_rect(img, cx - 3, cy - 3, 2, 5, BLACK);
+    fill_rect(img, cx - 3, cy - 3, 1, 4, exc_c);
+    set_pixel(img, cx - 3, cy - 3, exc_hi);
+    set_pixel(img, cx - 3, cy + 2, exc_c); // dot
+    // Second "!"
+    fill_rect(img, cx + 1, cy - 3, 2, 5, BLACK);
+    fill_rect(img, cx + 1, cy - 3, 1, 4, exc_c);
+    set_pixel(img, cx + 1, cy - 3, exc_hi);
+    set_pixel(img, cx + 1, cy + 2, exc_c); // dot
 }
 
 fn draw_powerup_ghost(img: &mut RgbaImage, cx: i32, cy: i32) {
-    // Larger semi-transparent ghost with smooth gradients
-    let ghost_c = rgba(220, 225, 240, 175);
-    let ghost_hi = rgba(255, 255, 255, 200);
-    let ghost_shadow = rgba(170, 175, 200, 150);
+    // Cute ghost shape with big eyes, wavy bottom tendrils, semi-transparent
+    let ghost_c = rgba(225, 228, 242, 170);
+    let ghost_hi = rgba(255, 255, 255, 195);
+    let ghost_shadow = rgba(175, 180, 205, 145);
 
-    // Ghost head (rounded dome, larger)
-    for dy in -8i32..-1 {
-        for dx in -7i32..=7 {
-            let ex = dx as f32 / 7.0;
-            let ey = (dy + 8) as f32 / 7.0 - 1.0;
+    // Ghost head (rounded dome)
+    for dy in -7i32..=0 {
+        for dx in -6i32..=6 {
+            let ex = dx as f32 / 6.0;
+            let ey = (dy + 7) as f32 / 7.0 - 1.0;
             if ex * ex + ey * ey > 1.0 { continue; }
-            // Outline
             let ed = (ex * ex + ey * ey).sqrt();
-            if ed > 0.85 {
-                blend_pixel(img, cx + dx, cy + dy, rgba(0, 0, 0, 140));
+            // Outline ring
+            if ed > 0.82 {
+                blend_pixel(img, cx + dx, cy + dy, rgba(0, 0, 0, 130));
                 continue;
             }
-            // Gradient shading
             let light_dot = -0.6 * ex - 0.6 * ey;
             let c = if light_dot > 0.3 { ghost_hi }
                     else if light_dot > -0.2 { ghost_c }
@@ -1938,13 +2095,11 @@ fn draw_powerup_ghost(img: &mut RgbaImage, cx: i32, cy: i32) {
     }
 
     // Ghost body (rectangular, tapers)
-    for dy in -1i32..=7 {
-        let body_hw = if dy < 3 { 7 } else { 7 - (dy - 3) / 2 };
-        if body_hw <= 0 { continue; }
+    for dy in 0i32..=6 {
+        let body_hw = if dy < 3 { 6 } else { (6 - (dy - 2)).max(1) };
         for dx in -body_hw..=body_hw {
-            // Outline edges
             if dx == -body_hw || dx == body_hw {
-                blend_pixel(img, cx + dx, cy + dy, rgba(0, 0, 0, 140));
+                blend_pixel(img, cx + dx, cy + dy, rgba(0, 0, 0, 130));
                 continue;
             }
             let nx = dx as f32 / body_hw as f32;
@@ -1953,156 +2108,160 @@ fn draw_powerup_ghost(img: &mut RgbaImage, cx: i32, cy: i32) {
         }
     }
 
-    // Wavy bottom tendrils (5 points)
-    for i in 0..5i32 {
-        let bx = cx - 6 + i * 3;
+    // Wavy bottom tendrils (4 points)
+    for i in 0..4i32 {
+        let bx = cx - 5 + i * 3;
         let extra = if i % 2 == 0 { 2 } else { 0 };
-        for dx in 0..2 {
-            blend_pixel(img, bx + dx, cy + 8 + extra, ghost_c);
+        for ddx in 0..2 {
+            blend_pixel(img, bx + ddx, cy + 7 + extra, ghost_c);
             if extra > 0 {
-                blend_pixel(img, bx + dx, cy + 8, ghost_c);
-                blend_pixel(img, bx + dx, cy + 9, ghost_shadow);
+                blend_pixel(img, bx + ddx, cy + 7, ghost_c);
+                blend_pixel(img, bx + ddx, cy + 8, ghost_shadow);
             }
         }
     }
 
-    // Eyes (larger, more expressive)
-    fill_circle(img, cx - 3, cy - 3, 2, rgb(15, 15, 30));
-    fill_circle(img, cx + 3, cy - 3, 2, rgb(15, 15, 30));
-    // Pupils (bright white highlights)
-    set_pixel(img, cx - 4, cy - 4, rgb(140, 140, 180));
-    set_pixel(img, cx + 2, cy - 4, rgb(140, 140, 180));
-    // Mouth
-    set_pixel(img, cx - 1, cy + 1, rgba(15, 15, 30, 150));
-    set_pixel(img, cx, cy + 1, rgba(15, 15, 30, 150));
-    set_pixel(img, cx + 1, cy + 1, rgba(15, 15, 30, 150));
-    set_pixel(img, cx - 2, cy, rgba(15, 15, 30, 100));
-    set_pixel(img, cx + 2, cy, rgba(15, 15, 30, 100));
+    // Big expressive eyes (dark circles with highlights)
+    fill_circle(img, cx - 3, cy - 2, 2, rgb(15, 15, 30));
+    fill_circle(img, cx + 3, cy - 2, 2, rgb(15, 15, 30));
+    // White highlight in each eye (upper-left)
+    set_pixel(img, cx - 4, cy - 3, rgb(255, 255, 255));
+    set_pixel(img, cx + 2, cy - 3, rgb(255, 255, 255));
+    // Cute small "o" mouth
+    set_pixel(img, cx - 1, cy + 2, rgba(15, 15, 30, 140));
+    set_pixel(img, cx, cy + 2, rgba(15, 15, 30, 140));
+    set_pixel(img, cx + 1, cy + 2, rgba(15, 15, 30, 140));
 }
 
 fn draw_powerup_remotebomb(img: &mut RgbaImage, cx: i32, cy: i32) {
-    // Bomb body with smooth sphere shading
+    // Bomb with red antenna and signal wave arcs
+    // Bomb body
+    fill_circle(img, cx, cy + 2, 6, BLACK);
     let bomb_stops = [
-        rgb(105, 105, 120),
-        rgb(72, 72, 85),
-        rgb(50, 50, 62),
-        rgb(35, 35, 45),
-        rgb(22, 22, 30),
+        rgb(108, 108, 122),
+        rgb(74, 74, 88),
+        rgb(50, 50, 64),
+        rgb(35, 35, 48),
+        rgb(22, 22, 32),
     ];
-    smooth_sphere(img, cx, cy + 2, 6, &bomb_stops);
-    aa_circle_outline(img, cx, cy + 2, 6, 1.0);
+    smooth_sphere(img, cx, cy + 2, 5, &bomb_stops);
 
-    // Antenna stem (metallic)
-    fill_rect(img, cx - 1, cy - 7, 3, 6, BLACK);
-    fill_rect(img, cx, cy - 6, 1, 4, rgb(190, 190, 200));
-    set_pixel(img, cx, cy - 6, rgb(220, 220, 230));
+    // Antenna stem (metallic, 1px wide)
+    fill_rect(img, cx - 1, cy - 6, 3, 5, BLACK);
+    set_pixel(img, cx, cy - 5, rgb(195, 195, 205));
+    set_pixel(img, cx, cy - 4, rgb(180, 180, 192));
+    set_pixel(img, cx, cy - 3, rgb(165, 165, 178));
+    set_pixel(img, cx, cy - 2, rgb(150, 150, 165));
 
-    // Red antenna tip (glowing)
-    fill_circle(img, cx, cy - 8, 2, BLACK);
-    fill_circle(img, cx, cy - 8, 1, rgb(255, 50, 50));
-    set_pixel(img, cx, cy - 8, rgb(255, 100, 100));
-    blend_pixel(img, cx - 1, cy - 9, rgba(255, 50, 50, 80));
-    blend_pixel(img, cx + 1, cy - 9, rgba(255, 50, 50, 80));
+    // Red antenna tip (glowing ball)
+    fill_circle(img, cx, cy - 7, 2, BLACK);
+    fill_circle(img, cx, cy - 7, 1, rgb(255, 55, 55));
+    set_pixel(img, cx, cy - 7, rgb(255, 110, 110));
+    // Glow around tip
+    blend_pixel(img, cx - 1, cy - 8, rgba(255, 55, 55, 70));
+    blend_pixel(img, cx + 1, cy - 8, rgba(255, 55, 55, 70));
+    blend_pixel(img, cx, cy - 9, rgba(255, 55, 55, 50));
 
-    // Signal wave arcs (larger, more visible)
-    let signal = rgba(255, 255, 100, 220);
-    let signal_mid = rgba(255, 255, 100, 160);
-    let signal_far = rgba(255, 255, 100, 100);
-    // Right arcs
-    set_pixel(img, cx + 3, cy - 7, signal);
-    set_pixel(img, cx + 4, cy - 8, signal);
-    set_pixel(img, cx + 5, cy - 7, signal_mid);
-    set_pixel(img, cx + 6, cy - 8, signal_mid);
-    set_pixel(img, cx + 7, cy - 7, signal_far);
+    // Signal wave arcs emanating from tip
+    let sig1 = rgba(255, 255, 110, 210);
+    let sig2 = rgba(255, 255, 110, 150);
+    let sig3 = rgba(255, 255, 110, 90);
+    // Right arcs (concentric)
+    set_pixel(img, cx + 3, cy - 7, sig1);
+    set_pixel(img, cx + 3, cy - 8, sig1);
+    set_pixel(img, cx + 5, cy - 6, sig2);
+    set_pixel(img, cx + 5, cy - 7, sig2);
+    set_pixel(img, cx + 5, cy - 8, sig2);
+    set_pixel(img, cx + 7, cy - 7, sig3);
     // Left arcs
-    set_pixel(img, cx - 3, cy - 7, signal);
-    set_pixel(img, cx - 4, cy - 8, signal);
-    set_pixel(img, cx - 5, cy - 7, signal_mid);
-    set_pixel(img, cx - 6, cy - 8, signal_mid);
-    set_pixel(img, cx - 7, cy - 7, signal_far);
+    set_pixel(img, cx - 3, cy - 7, sig1);
+    set_pixel(img, cx - 3, cy - 8, sig1);
+    set_pixel(img, cx - 5, cy - 6, sig2);
+    set_pixel(img, cx - 5, cy - 7, sig2);
+    set_pixel(img, cx - 5, cy - 8, sig2);
+    set_pixel(img, cx - 7, cy - 7, sig3);
 }
 
 fn draw_powerup_blastpierce(img: &mut RgbaImage, cx: i32, cy: i32) {
-    // Larger gray wall block with brick texture
+    // Arrow shape piercing through a small wall block
     let wall_hi = rgb(175, 175, 190);
     let wall_c = rgb(140, 140, 155);
     let wall_dark = rgb(105, 105, 120);
 
-    // Wall block (larger)
-    fill_rect(img, cx - 5, cy - 5, 11, 11, BLACK);
-    fill_rect(img, cx - 4, cy - 4, 9, 9, wall_c);
-    // Top highlight
-    fill_rect(img, cx - 4, cy - 4, 9, 2, wall_hi);
-    // Left highlight
-    fill_rect(img, cx - 4, cy - 4, 2, 9, lighten_color(wall_hi, 10));
-    // Right shadow
-    fill_rect(img, cx + 3, cy - 4, 2, 9, wall_dark);
-    // Bottom shadow
-    fill_rect(img, cx - 4, cy + 3, 9, 2, darken_color(wall_dark, 10));
-    // Brick line
-    set_pixel(img, cx - 4, cy, rgb(90, 90, 100));
-    set_pixel(img, cx + 4, cy, rgb(90, 90, 100));
+    // Small wall block (centered)
+    fill_rect(img, cx - 4, cy - 4, 9, 9, BLACK);
+    fill_rect(img, cx - 3, cy - 3, 7, 7, wall_c);
+    fill_rect(img, cx - 3, cy - 3, 7, 1, wall_hi);
+    fill_rect(img, cx - 3, cy - 3, 1, 7, lighten_color(wall_hi, 10));
+    fill_rect(img, cx + 2, cy - 3, 2, 7, wall_dark);
+    fill_rect(img, cx - 3, cy + 2, 7, 2, darken_color(wall_dark, 10));
 
-    // Glowing orange arrow piercing through (larger, with glow)
-    let arrow_c = rgb(255, 160, 30);
-    let arrow_hi = rgb(255, 220, 100);
-    let arrow_glow = rgba(255, 140, 20, 80);
+    // Glowing orange arrow piercing through
+    let arrow_c = rgb(255, 165, 35);
+    let arrow_hi = rgb(255, 225, 105);
+    let arrow_dark = darken_color(arrow_c, 35);
 
-    // Arrow glow aura
-    for dy in -3i32..=3 {
-        for dx in -11i32..=12 {
+    // Arrow glow aura (subtle)
+    for dy in -2i32..=2 {
+        for dx in -9i32..=9 {
             let d = dy.abs() as f32;
-            if d > 2.0 { continue; }
-            let a = (40.0 * (1.0 - d / 3.0)) as u8;
+            if d > 1.5 { continue; }
+            let a = (30.0 * (1.0 - d / 2.0)) as u8;
             blend_pixel(img, cx + dx, cy + dy, rgba(255, 140, 20, a));
         }
     }
 
-    // Arrow shaft with outline
-    fill_rect(img, cx - 11, cy - 2, 23, 5, BLACK);
-    fill_rect(img, cx - 10, cy - 1, 21, 3, arrow_c);
-    fill_rect(img, cx - 10, cy - 1, 21, 1, arrow_hi);
-    fill_rect(img, cx - 10, cy + 1, 21, 1, darken_color(arrow_c, 30));
+    // Arrow shaft with outline (fits within 32px)
+    fill_rect(img, cx - 9, cy - 1, 19, 3, BLACK);
+    fill_rect(img, cx - 8, cy, 17, 1, arrow_c);
+    fill_rect(img, cx - 8, cy - 1, 17, 1, arrow_hi);
+    fill_rect(img, cx - 8, cy + 1, 17, 1, arrow_dark);
 
-    // Arrowhead (pointed)
-    set_pixel(img, cx + 11, cy - 1, arrow_c);
-    set_pixel(img, cx + 11, cy, arrow_hi);
-    set_pixel(img, cx + 11, cy + 1, arrow_c);
-    set_pixel(img, cx + 12, cy, arrow_hi);
-    // Arrow glow tip
-    blend_pixel(img, cx + 13, cy, arrow_glow);
+    // Arrowhead (pointed triangle)
+    set_pixel(img, cx + 9, cy - 1, arrow_c);
+    set_pixel(img, cx + 9, cy, arrow_hi);
+    set_pixel(img, cx + 9, cy + 1, arrow_c);
+    set_pixel(img, cx + 10, cy, arrow_hi);
 
-    // Crack marks where arrow enters/exits wall
-    set_pixel(img, cx - 5, cy - 2, rgb(80, 70, 60));
-    set_pixel(img, cx - 6, cy - 1, rgb(80, 70, 60));
-    set_pixel(img, cx - 5, cy + 2, rgb(80, 70, 60));
-    set_pixel(img, cx + 5, cy - 2, rgb(80, 70, 60));
-    set_pixel(img, cx + 6, cy + 1, rgb(80, 70, 60));
-    set_pixel(img, cx + 5, cy + 2, rgb(80, 70, 60));
+    // Tail fletching
+    set_pixel(img, cx - 9, cy - 2, arrow_dark);
+    set_pixel(img, cx - 9, cy + 2, arrow_dark);
+    set_pixel(img, cx - 10, cy - 2, arrow_c);
+    set_pixel(img, cx - 10, cy + 2, arrow_c);
+
+    // Crack marks at entry/exit
+    set_pixel(img, cx - 4, cy - 2, rgb(80, 70, 60));
+    set_pixel(img, cx - 5, cy, rgb(80, 70, 60));
+    set_pixel(img, cx - 4, cy + 2, rgb(80, 70, 60));
+    set_pixel(img, cx + 4, cy - 2, rgb(80, 70, 60));
+    set_pixel(img, cx + 5, cy, rgb(80, 70, 60));
+    set_pixel(img, cx + 4, cy + 2, rgb(80, 70, 60));
 }
 
 fn draw_powerup_bigplayer(img: &mut RgbaImage, cx: i32, cy: i32) {
-    // Larger green upward arrow with smooth gradient shading and glow
-    let arrow_c = rgb(60, 210, 60);
-    let arrow_hi = rgb(130, 255, 130);
-    let arrow_dark = rgb(30, 155, 30);
-    let arrow_deep = rgb(15, 110, 15);
+    // Bold upward chevron/arrow with green glow
+    let arrow_c = rgb(65, 215, 65);
+    let arrow_hi = rgb(135, 255, 135);
+    let arrow_dark = rgb(35, 160, 35);
+    let arrow_deep = rgb(18, 115, 18);
 
-    // Arrow shaft (wider, taller, outlined, cylindrical shading)
-    fill_rect(img, cx - 4, cy - 2, 9, 11, BLACK);
-    shade_rect_cylinder(img, cx - 3, cy - 1, 7, 9, arrow_hi, arrow_c, arrow_dark);
-    // Bottom cap
-    fill_rect(img, cx - 3, cy + 7, 7, 1, arrow_deep);
+    // Green glow aura
+    blend_circle(img, cx, cy, 9, rgba(60, 255, 60, 30));
 
-    // Arrowhead (larger triangle pointing up)
-    for dy in 0..7i32 {
-        let half_w = 7 - dy;
-        let row_y = cy - 3 - dy;
-        // Outline
-        fill_rect(img, cx - half_w - 2, row_y, (half_w * 2 + 5) as u32, 1, BLACK);
+    // Arrow shaft (cylindrical shading)
+    fill_rect(img, cx - 3, cy, 7, 8, BLACK);
+    shade_rect_cylinder(img, cx - 2, cy + 1, 5, 6, arrow_hi, arrow_c, arrow_dark);
+    fill_rect(img, cx - 2, cy + 6, 5, 1, arrow_deep);
+
+    // Arrowhead (chevron pointing up)
+    for dy in 0..6i32 {
+        let half_w = 6 - dy;
+        let row_y = cy - 1 - dy;
+        // Outline row
+        fill_rect(img, cx - half_w - 1, row_y, (half_w * 2 + 3) as u32, 1, BLACK);
         // Fill with gradient
-        for dx in (-half_w - 1)..=(half_w + 1) {
-            let t = (dx + half_w + 1) as f32 / ((half_w + 1) * 2) as f32;
+        for dx in -half_w..=half_w {
+            let t = (dx + half_w) as f32 / (half_w * 2).max(1) as f32;
             let c = if t < 0.25 { arrow_hi }
                     else if t < 0.6 { arrow_c }
                     else if t < 0.85 { arrow_dark }
@@ -2111,32 +2270,35 @@ fn draw_powerup_bigplayer(img: &mut RgbaImage, cx: i32, cy: i32) {
         }
     }
     // Top point
-    set_pixel(img, cx, cy - 10, BLACK);
-    set_pixel(img, cx, cy - 9, arrow_c);
+    set_pixel(img, cx, cy - 7, BLACK);
+    set_pixel(img, cx, cy - 6, arrow_c);
 
-    // Glow effect around arrow
-    blend_pixel(img, cx - 5, cy - 5, rgba(80, 255, 80, 40));
-    blend_pixel(img, cx + 5, cy - 5, rgba(80, 255, 80, 40));
-    blend_pixel(img, cx, cy - 11, rgba(80, 255, 80, 50));
+    // Glow accents
+    blend_pixel(img, cx - 4, cy - 4, rgba(80, 255, 80, 50));
+    blend_pixel(img, cx + 4, cy - 4, rgba(80, 255, 80, 50));
+    blend_pixel(img, cx, cy - 8, rgba(80, 255, 80, 40));
 }
 
 fn draw_powerup_speedboost(img: &mut RgbaImage, cx: i32, cy: i32) {
-    // Larger double lightning bolts with glow effect
-    let bolt_c = rgb(80, 225, 255);
-    let bolt_hi = rgb(200, 255, 255);
-    let bolt_dark = rgb(30, 165, 210);
+    // Double lightning bolt in bright cyan with electric glow
+    let bolt_c = rgb(85, 230, 255);
+    let bolt_hi = rgb(205, 255, 255);
+    let bolt_dark = rgb(35, 170, 215);
 
-    // Glow behind bolts
-    blend_ellipse(img, cx, cy, 9, 8, rgba(50, 200, 255, 35));
+    // Electric glow behind bolts
+    blend_ellipse(img, cx, cy, 8, 7, rgba(50, 200, 255, 40));
 
-    let lx = cx - 5;
-    draw_lightning_bolt(img, lx, cy - 8, bolt_c, bolt_hi, bolt_dark);
-    let rx = cx + 3;
-    draw_lightning_bolt(img, rx, cy - 8, bolt_c, bolt_hi, bolt_dark);
+    // Two lightning bolts side by side
+    let lx = cx - 4;
+    draw_lightning_bolt(img, lx, cy - 7, bolt_c, bolt_hi, bolt_dark);
+    let rx = cx + 2;
+    draw_lightning_bolt(img, rx, cy - 7, bolt_c, bolt_hi, bolt_dark);
 
-    // Extra sparkle
-    blend_pixel(img, cx - 8, cy - 5, rgba(200, 255, 255, 140));
-    blend_pixel(img, cx + 9, cy - 3, rgba(200, 255, 255, 120));
+    // Electric sparkle particles
+    blend_pixel(img, cx - 7, cy - 4, rgba(200, 255, 255, 150));
+    blend_pixel(img, cx + 8, cy - 2, rgba(200, 255, 255, 130));
+    blend_pixel(img, cx - 3, cy - 8, rgba(200, 255, 255, 110));
+    blend_pixel(img, cx + 5, cy + 5, rgba(200, 255, 255, 100));
 }
 
 fn draw_lightning_bolt(img: &mut RgbaImage, x: i32, y: i32, c: Rgba<u8>, hi: Rgba<u8>, dark: Rgba<u8>) {
@@ -2173,57 +2335,34 @@ fn draw_lightning_bolt(img: &mut RgbaImage, x: i32, y: i32, c: Rgba<u8>, hi: Rgb
 }
 
 fn draw_powerup_extralife(img: &mut RgbaImage, cx: i32, cy: i32) {
-    // Larger red heart with smooth gradient shading
-    let heart_hi = rgb(255, 150, 175);
-    let heart_c = rgb(235, 45, 75);
-    let heart_dark = rgb(175, 25, 50);
-    let heart_deep = rgb(120, 12, 30);
+    // Red heart with white specular highlight and pink shading
+    let heart_hi = rgb(255, 155, 178);
+    let heart_c = rgb(238, 48, 78);
+    let heart_dark = rgb(180, 28, 55);
+    let heart_deep = rgb(125, 15, 35);
 
-    // Larger heart shape — outline first
-    // Top lobes (bigger)
-    fill_circle(img, cx - 4, cy - 3, 6, BLACK);
-    fill_circle(img, cx + 4, cy - 3, 6, BLACK);
-    for dy in 0..10i32 {
-        let half_w: i32 = (9 - dy).max(0);
+    // Heart outline (lobes + bottom taper)
+    fill_circle(img, cx - 3, cy - 2, 5, BLACK);
+    fill_circle(img, cx + 3, cy - 2, 5, BLACK);
+    for dy in 0..8i32 {
+        let half_w: i32 = (7 - dy).max(0);
         if half_w > 0 {
             fill_rect(img, cx - half_w - 1, cy + dy, (half_w * 2 + 3) as u32, 1, BLACK);
         }
     }
-    // Bottom point
-    set_pixel(img, cx, cy + 9, BLACK);
+    set_pixel(img, cx, cy + 7, BLACK);
 
-    // Fill heart with gradient shading
-    fill_circle(img, cx - 4, cy - 3, 5, heart_c);
-    fill_circle(img, cx + 4, cy - 3, 5, heart_c);
-    for dy in 0..9i32 {
-        let half_w: i32 = (8 - dy).max(0);
-        if half_w > 0 {
-            for dx in -half_w..=half_w {
-                // Smooth gradient based on position (light=upper-left)
-                let nx = dx as f32 / half_w.max(1) as f32;
-                let ny = dy as f32 / 8.0;
-                let light_dot = -0.6 * nx - 0.6 * ny;
-                let c = if light_dot > 0.3 {
-                    heart_hi
-                } else if light_dot > 0.0 {
-                    mix_color(heart_c, heart_hi, light_dot / 0.3)
-                } else if light_dot > -0.3 {
-                    mix_color(heart_dark, heart_c, (light_dot + 0.3) / 0.3)
-                } else {
-                    heart_deep
-                };
-                set_pixel(img, cx + dx, cy + dy, c);
-            }
-        }
-    }
+    // Fill heart lobes
+    fill_circle(img, cx - 3, cy - 2, 4, heart_c);
+    fill_circle(img, cx + 3, cy - 2, 4, heart_c);
 
-    // Gradient on lobes too
-    for lobe_cx in [cx - 4, cx + 4] {
-        for dy in -5i32..=0 {
-            for dx in -5i32..=5 {
-                if dx * dx + dy * dy > 25 { continue; }
-                let nx = dx as f32 / 5.0;
-                let ny = dy as f32 / 5.0;
+    // Lobe gradient shading
+    for lobe_cx in [cx - 3, cx + 3] {
+        for dy in -4i32..=0 {
+            for dx in -4i32..=4 {
+                if dx * dx + dy * dy > 16 { continue; }
+                let nx = dx as f32 / 4.0;
+                let ny = dy as f32 / 4.0;
                 let light_dot = -0.6 * nx - 0.6 * ny;
                 let c = if light_dot > 0.4 {
                     heart_hi
@@ -2234,17 +2373,38 @@ fn draw_powerup_extralife(img: &mut RgbaImage, cx: i32, cy: i32) {
                 } else {
                     heart_dark
                 };
-                set_pixel(img, lobe_cx + dx, cy - 3 + dy, c);
+                set_pixel(img, lobe_cx + dx, cy - 2 + dy, c);
             }
         }
     }
 
-    // Bright specular highlight on left lobe
-    set_pixel(img, cx - 6, cy - 5, rgb(255, 255, 255));
-    set_pixel(img, cx - 5, cy - 5, rgb(255, 220, 230));
-    set_pixel(img, cx - 6, cy - 6, rgb(255, 240, 245));
-    set_pixel(img, cx - 7, cy - 4, rgb(255, 200, 215));
-    blend_pixel(img, cx - 5, cy - 6, rgba(255, 255, 255, 180));
+    // Fill bottom taper with gradient
+    for dy in 0..7i32 {
+        let half_w: i32 = (6 - dy).max(0);
+        if half_w <= 0 { continue; }
+        for dx in -half_w..=half_w {
+            let nx = dx as f32 / half_w.max(1) as f32;
+            let ny = dy as f32 / 6.0;
+            let light_dot = -0.6 * nx - 0.6 * ny;
+            let c = if light_dot > 0.3 {
+                heart_hi
+            } else if light_dot > 0.0 {
+                mix_color(heart_c, heart_hi, light_dot / 0.3)
+            } else if light_dot > -0.3 {
+                mix_color(heart_dark, heart_c, (light_dot + 0.3) / 0.3)
+            } else {
+                heart_deep
+            };
+            set_pixel(img, cx + dx, cy + dy, c);
+        }
+    }
+
+    // Bright white specular highlight on left lobe
+    set_pixel(img, cx - 5, cy - 4, rgb(255, 255, 255));
+    set_pixel(img, cx - 4, cy - 4, rgb(255, 225, 235));
+    set_pixel(img, cx - 5, cy - 5, rgb(255, 242, 248));
+    set_pixel(img, cx - 6, cy - 3, rgb(255, 205, 220));
+    blend_pixel(img, cx - 4, cy - 5, rgba(255, 255, 255, 180));
 }
 
 // =========================================================================

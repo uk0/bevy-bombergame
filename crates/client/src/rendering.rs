@@ -87,17 +87,43 @@ pub fn chunked_tile_renderer(
     let Some(sprites) = sprites else { return };
     let Some(ref mut spawned) = spawned else { return };
 
-    let cam_x = (cam_tf.translation.x / TILE_SIZE).floor() as i32;
-    let cam_y = (cam_tf.translation.y / TILE_SIZE).floor() as i32;
+    // For perspective camera, the camera is BEHIND+ABOVE the player.
+    // We need the ground-plane look-at center, not the camera's 3D position.
+    // Compute where the camera's forward ray hits z=0.
+    let (center_x, center_y) = if crate::camera::USE_PERSPECTIVE {
+        // Camera forward direction from its rotation
+        let forward = cam_tf.forward().as_vec3();
+        let cam_pos = cam_tf.translation;
+        // Ray: cam_pos + t * forward, solve for z=0 → t = -cam_pos.z / forward.z
+        if forward.z.abs() > 0.001 {
+            let t = -cam_pos.z / forward.z;
+            let hit_x = cam_pos.x + forward.x * t;
+            let hit_y = cam_pos.y + forward.y * t;
+            ((hit_x / TILE_SIZE).floor() as i32, (hit_y / TILE_SIZE).floor() as i32)
+        } else {
+            ((cam_pos.x / TILE_SIZE).floor() as i32, (cam_pos.y / TILE_SIZE).floor() as i32)
+        }
+    } else {
+        ((cam_tf.translation.x / TILE_SIZE).floor() as i32,
+         (cam_tf.translation.y / TILE_SIZE).floor() as i32)
+    };
 
-    let min_x = (cam_x - TILE_RENDER_RADIUS).max(0) as u16;
-    let max_x = ((cam_x + TILE_RENDER_RADIUS) as u16).min(map.0.width - 1);
-    let min_y = (cam_y - TILE_RENDER_RADIUS).max(0) as u16;
-    let max_y = ((cam_y + TILE_RENDER_RADIUS) as u16).min(map.0.height - 1);
+    // Larger render radius for perspective (frustum sees far north)
+    let radius = if crate::camera::USE_PERSPECTIVE { TILE_RENDER_RADIUS + 16 } else { TILE_RENDER_RADIUS };
+    // Extra north bias: perspective camera sees much further ahead (north)
+    let north_extra = if crate::camera::USE_PERSPECTIVE { 12 } else { 0 };
 
-    // Despawn tiles outside range
+    let min_x = (center_x - radius).max(0) as u16;
+    let max_x = ((center_x + radius) as u16).min(map.0.width - 1);
+    let min_y = (center_y - radius).max(0) as u16;
+    let max_y = ((center_y + radius + north_extra) as u16).min(map.0.height - 1);
+
+    // Despawn tiles outside range (use slightly larger margin to avoid popping)
+    let despawn_margin: u16 = 3;
     for (entity, tp) in &existing_tiles {
-        if tp.x < min_x || tp.x > max_x || tp.y < min_y || tp.y > max_y {
+        if tp.x + despawn_margin < min_x || tp.x > max_x + despawn_margin
+            || tp.y + despawn_margin < min_y || tp.y > max_y + despawn_margin
+        {
             spawned.0.remove(&(tp.x, tp.y));
             commands.entity(entity).despawn();
         }

@@ -71,8 +71,8 @@ pub fn setup_3d_assets(
 
     // ---- Materials ----
     let ground = materials.add(StandardMaterial {
-        base_color: Color::srgb(0.22, 0.45, 0.18),
-        perceptual_roughness: 0.9,
+        base_color: Color::srgb(0.28, 0.52, 0.22),
+        perceptual_roughness: 0.95,
         metallic: 0.0,
         ..default()
     });

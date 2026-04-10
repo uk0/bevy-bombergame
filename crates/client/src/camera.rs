@@ -5,7 +5,8 @@
 // ==========================================================================
 
 use bevy::prelude::*;
-use bevy::input::mouse::MouseWheel;
+use bevy::input::mouse::{MouseMotion, MouseWheel};
+use bevy::pbr::{DistanceFog, FogFalloff};
 
 use lightyear::prelude::client::*;
 
@@ -33,8 +34,8 @@ pub struct SpringArm {
 impl Default for SpringArm {
     fn default() -> Self {
         Self {
-            distance: 15.0,
-            pitch: -0.9,
+            distance: 12.0,
+            pitch: -1.0,
             yaw: 0.0,
             target_offset: Vec3::new(0.0, 2.0, 0.0),
         }
@@ -50,10 +51,18 @@ pub struct GameCamera;
 // ===========================================================================
 
 pub fn setup_camera(mut commands: Commands) {
-    // 3D perspective camera
+    // 3D perspective camera with atmospheric fog
     commands.spawn((
         GameCamera,
         Camera3d::default(),
+        DistanceFog {
+            color: Color::srgba(0.15, 0.15, 0.2, 1.0),
+            falloff: FogFalloff::Linear {
+                start: 20.0,
+                end: 50.0,
+            },
+            ..default()
+        },
         Transform::from_xyz(0.0, 15.0, 10.0).looking_at(Vec3::ZERO, Vec3::Y),
     ));
     commands.insert_resource(SpringArm::default());
@@ -81,12 +90,25 @@ pub fn setup_camera(mut commands: Commands) {
 
 pub fn spring_arm_input(
     keys: Res<ButtonInput<KeyCode>>,
+    buttons: Res<ButtonInput<MouseButton>>,
     mut scroll: EventReader<MouseWheel>,
+    mut motion: EventReader<MouseMotion>,
     mut arm: ResMut<SpringArm>,
 ) {
     // Scroll wheel: zoom
     for ev in scroll.read() {
         arm.distance = (arm.distance - ev.y * 1.5).clamp(8.0, 40.0);
+    }
+
+    // Right mouse button drag: yaw + pitch rotation
+    if buttons.pressed(MouseButton::Right) {
+        for ev in motion.read() {
+            arm.yaw -= ev.delta.x * 0.005;
+            arm.pitch = (arm.pitch - ev.delta.y * 0.005).clamp(-1.5, -0.3);
+        }
+    } else {
+        // Drain unused mouse motion events to prevent accumulation
+        motion.read().last();
     }
 
     // Q: rotate left, E: rotate right

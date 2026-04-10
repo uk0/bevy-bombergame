@@ -238,6 +238,9 @@ pub fn bomb_tick_system(
         let mut rng = rand::thread_rng();
 
         for tile in tiles {
+            // Spawn PointLight at the bomb origin tile only
+            let is_origin = tile.x == origin.x && tile.y == origin.y;
+
             // Destroy brick
             if map.0.is_brick(tile.x, tile.y) {
                 map.0.set(tile.x, tile.y, TileKind::Empty);
@@ -273,7 +276,7 @@ pub fn bomb_tick_system(
 
             // Spawn explosion visual (3D sphere with emissive material)
             let pos_3d = grid_to_3d(tile.x, tile.y, 0.4);
-            commands.spawn((
+            let mut exp_cmd = commands.spawn((
                 ExplosionSprite,
                 Explosion::new(owner),
                 GridPosition::new(tile.x, tile.y),
@@ -281,6 +284,15 @@ pub fn bomb_tick_system(
                 MeshMaterial3d(mats.explosion.clone()),
                 Transform::from_translation(pos_3d),
             ));
+            if is_origin {
+                exp_cmd.insert(PointLight {
+                    color: Color::srgb(1.0, 0.6, 0.1),
+                    intensity: 50000.0,
+                    range: 8.0,
+                    shadows_enabled: false,
+                    ..default()
+                });
+            }
         }
     }
 }
@@ -338,7 +350,7 @@ pub fn powerup_pickup_system(
 pub fn player_death_system(
     mode: Res<State<GameMode>>,
     local_id: Option<Res<LocalPlayerId>>,
-    mut players: Query<(Entity, &GridPosition, &MovementState, &Transform, &mut Player, &mut Health, &mut PlayerStats)>,
+    mut players: Query<(Entity, &GridPosition, &MovementState, &mut Transform, &mut Player, &mut Health, &mut PlayerStats)>,
     explosions: Query<(&GridPosition, &Explosion), With<ExplosionSprite>>,
     existing_popup: Query<Entity, With<DeathPopup>>,
     mut commands: Commands,
@@ -350,7 +362,7 @@ pub fn player_death_system(
         return;
     }
 
-    for (entity, pgp, mv, tf, mut player, mut hp, mut stats) in &mut players {
+    for (entity, pgp, mv, mut tf, mut player, mut hp, mut stats) in &mut players {
         if !player.alive { continue; }
 
         // Convert 3D position back to pixel coords for collision check
@@ -398,6 +410,9 @@ pub fn player_death_system(
 
                 if hp.current == 0 {
                     player.alive = false;
+                    // Flatten dead player (fall flat on ground)
+                    tf.scale.y = 0.1;
+
                     if let Some(ref sfx) = sfx {
                         commands.spawn(AudioPlayer::new(sfx.death.clone()));
                     }

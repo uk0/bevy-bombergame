@@ -8,6 +8,7 @@ use bevy::prelude::*;
 
 use lightyear::prelude::client::*;
 
+use bombergame_shared::bomb::Explosion;
 use bombergame_shared::components::*;
 use bombergame_shared::config::*;
 use bombergame_shared::player::{Player, TempEffects};
@@ -578,5 +579,62 @@ pub fn player_name_label_system(
                 Transform::from_translation(Vec3::new(0.0, 1.5, 0.0)),
             ));
         });
+    }
+}
+
+// ===========================================================================
+// Explosion animate — scale up/down + fade PointLight
+// ===========================================================================
+
+pub fn explosion_animate_system(
+    mut query: Query<(&Explosion, &mut Transform, Option<&mut PointLight>), With<ExplosionSprite>>,
+) {
+    for (exp, mut tf, point_light) in &mut query {
+        let progress = exp.timer.fraction(); // 0.0 -> 1.0
+
+        // Scale: grow fast to 1.2 at 30%, then shrink to 0.0 at 100%
+        let scale = if progress < 0.3 {
+            let t = progress / 0.3;
+            0.2 + (1.2 - 0.2) * t
+        } else {
+            let t = (progress - 0.3) / 0.7;
+            1.2 * (1.0 - t)
+        };
+        tf.scale = Vec3::splat(scale.max(0.01));
+
+        // Fade PointLight intensity on origin explosion
+        if let Some(mut light) = point_light {
+            light.intensity = 50000.0 * (1.0 - progress);
+        }
+    }
+}
+
+// ===========================================================================
+// Powerup rotation + bobbing animation
+// ===========================================================================
+
+pub fn powerup_animate_system(
+    time: Res<Time>,
+    mut query: Query<&mut Transform, With<PowerupSprite>>,
+) {
+    for mut tf in &mut query {
+        // Slow spin around Y axis
+        tf.rotate_y(time.delta_secs() * 2.0);
+        // Bob up and down
+        tf.translation.y = 0.3 + (time.elapsed_secs() * 3.0).sin() * 0.1;
+    }
+}
+
+// ===========================================================================
+// Bomb pulsing animation
+// ===========================================================================
+
+pub fn bomb_pulse_system(
+    time: Res<Time>,
+    mut query: Query<&mut Transform, With<BombSprite>>,
+) {
+    for mut tf in &mut query {
+        let pulse = 1.0 + (time.elapsed_secs() * 4.0).sin() * 0.08;
+        tf.scale = Vec3::splat(pulse);
     }
 }

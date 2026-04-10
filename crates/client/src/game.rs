@@ -513,6 +513,7 @@ pub fn death_popup_input(
                             mv.target = world;
                             mv.moving = false;
                             tf.translation = pixel_to_3d(world.x, world.y, 0.55);
+                            tf.scale = Vec3::ONE; // Reset from death flatten
                         }
                         break;
                     }
@@ -669,6 +670,7 @@ fn reset_round(
         mv.target = world_pos;
         mv.moving = false;
         tf.translation = pixel_to_3d(world_pos.x, world_pos.y, 0.55);
+        tf.scale = Vec3::ONE; // Reset from death flatten
         idx += 1;
     }
 

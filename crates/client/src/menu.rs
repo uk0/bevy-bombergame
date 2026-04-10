@@ -95,14 +95,14 @@ pub fn setup_menu(mut commands: Commands) {
                 // Spacer
                 panel.spawn(Node { height: Val::Px(8.0), ..default() });
 
-                // Button: Single Player (green)
-                spawn_menu_button(panel, "[1] SINGLE PLAYER", BTN_GREEN, BTN_GREEN_TEXT);
+                // Button: Single Player (green) — clickable
+                spawn_menu_button(panel, "[1] SINGLE PLAYER", BTN_GREEN, BTN_GREEN_TEXT, MenuButton::SinglePlayer);
 
-                // Button: Classic Multiplayer (blue)
-                spawn_menu_button(panel, "[2] CLASSIC MULTIPLAYER", BTN_BLUE, BTN_BLUE_TEXT);
+                // Button: Classic Multiplayer (blue) — clickable
+                spawn_menu_button(panel, "[2] CLASSIC MULTIPLAYER", BTN_BLUE, BTN_BLUE_TEXT, MenuButton::ClassicMultiplayer);
 
-                // Button: Battle Royale (red)
-                spawn_menu_button(panel, "[3] BATTLE ROYALE", BTN_RED, BTN_RED_TEXT);
+                // Button: Battle Royale (red) — clickable
+                spawn_menu_button(panel, "[3] BATTLE ROYALE", BTN_RED, BTN_RED_TEXT, MenuButton::BattleRoyale);
 
                 // Spacer
                 panel.spawn(Node { height: Val::Px(12.0), ..default() });
@@ -143,8 +143,10 @@ pub fn setup_menu(mut commands: Commands) {
     });
 }
 
-fn spawn_menu_button(parent: &mut ChildBuilder, label: &str, bg: Color, text_color: Color) {
+fn spawn_menu_button(parent: &mut ChildBuilder, label: &str, bg: Color, text_color: Color, btn_id: MenuButton) {
     parent.spawn((
+        btn_id,
+        Button,
         Node {
             width: Val::Px(320.0),
             height: Val::Px(44.0),
@@ -176,30 +178,68 @@ pub fn menu_input(
     sfx: Option<Res<SfxAssets>>,
     mut commands: Commands,
     existing_popup: Query<Entity, With<NicknamePopup>>,
+    mut buttons: Query<(&Interaction, &MenuButton, &mut BackgroundColor), Changed<Interaction>>,
 ) {
     // Don't process menu keys if nickname popup is open
     if !existing_popup.is_empty() {
         return;
     }
 
-    let mut selected = false;
+    let mut selected_mode: Option<MenuButton> = None;
+
+    // Keyboard input (1/2/3)
     if keys.just_pressed(KeyCode::Digit1) {
-        next_mode.set(GameMode::SinglePlayer);
-        next_phase.set(GamePhase::Playing);
-        selected = true;
+        selected_mode = Some(MenuButton::SinglePlayer);
     } else if keys.just_pressed(KeyCode::Digit2) {
-        // Show nickname popup instead of connecting directly
-        commands.insert_resource(PendingMultiplayerMode(GameMode::ClassicMultiplayer));
-        commands.init_resource::<LocalNickname>();
-        spawn_nickname_popup(&mut commands);
-        selected = true;
+        selected_mode = Some(MenuButton::ClassicMultiplayer);
     } else if keys.just_pressed(KeyCode::Digit3) {
-        commands.insert_resource(PendingMultiplayerMode(GameMode::BattleRoyale));
-        commands.init_resource::<LocalNickname>();
-        spawn_nickname_popup(&mut commands);
-        selected = true;
+        selected_mode = Some(MenuButton::BattleRoyale);
     }
-    if selected {
+
+    // Mouse click + hover on buttons
+    for (interaction, btn, mut bg) in &mut buttons {
+        match *interaction {
+            Interaction::Pressed => {
+                selected_mode = Some(*btn);
+            }
+            Interaction::Hovered => {
+                // Brighten on hover
+                let c = bg.0.to_srgba();
+                bg.0 = Color::srgb(
+                    (c.red + 0.15).min(1.0),
+                    (c.green + 0.15).min(1.0),
+                    (c.blue + 0.15).min(1.0),
+                );
+            }
+            Interaction::None => {
+                // Reset color based on button type
+                bg.0 = match btn {
+                    MenuButton::SinglePlayer => BTN_GREEN,
+                    MenuButton::ClassicMultiplayer => BTN_BLUE,
+                    MenuButton::BattleRoyale => BTN_RED,
+                };
+            }
+        }
+    }
+
+    // Process selected mode
+    if let Some(mode) = selected_mode {
+        match mode {
+            MenuButton::SinglePlayer => {
+                next_mode.set(GameMode::SinglePlayer);
+                next_phase.set(GamePhase::Playing);
+            }
+            MenuButton::ClassicMultiplayer => {
+                commands.insert_resource(PendingMultiplayerMode(GameMode::ClassicMultiplayer));
+                commands.init_resource::<LocalNickname>();
+                spawn_nickname_popup(&mut commands);
+            }
+            MenuButton::BattleRoyale => {
+                commands.insert_resource(PendingMultiplayerMode(GameMode::BattleRoyale));
+                commands.init_resource::<LocalNickname>();
+                spawn_nickname_popup(&mut commands);
+            }
+        }
         if let Some(ref sfx) = sfx {
             commands.spawn(AudioPlayer::new(sfx.select.clone()));
         }

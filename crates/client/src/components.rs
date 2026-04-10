@@ -26,6 +26,13 @@ pub const TILE_RENDER_RADIUS: i32 = 22;
 #[derive(Component)]
 pub struct MenuUi;
 
+#[derive(Component, Clone, Copy)]
+pub enum MenuButton {
+    SinglePlayer,
+    ClassicMultiplayer,
+    BattleRoyale,
+}
+
 #[derive(Component)]
 pub struct GameOverUi;
 

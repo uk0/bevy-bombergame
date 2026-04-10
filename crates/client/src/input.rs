@@ -15,6 +15,7 @@ use bombergame_shared::{
 };
 
 use crate::assets::{GameMaterials, GameMeshes, SfxAssets};
+use crate::camera::SpringArm;
 use crate::components::*;
 use crate::rendering::grid_to_3d;
 
@@ -26,6 +27,7 @@ pub fn player_input(
     keys: Res<ButtonInput<KeyCode>>,
     mode: Res<State<GameMode>>,
     sfx: Option<Res<SfxAssets>>,
+    arm: Option<Res<SpringArm>>,
     mut players: Query<(
         &mut Player,
         &mut PlayerStats,
@@ -54,13 +56,33 @@ pub fn player_input(
         return;
     }
 
-    let mut dx: i32 = 0;
-    let mut dy: i32 = 0;
+    // Raw WASD input in camera-relative space
+    let raw_x = if keys.pressed(KeyCode::KeyD) { 1.0f32 }
+                else if keys.pressed(KeyCode::KeyA) { -1.0 }
+                else { 0.0 };
+    let raw_y = if keys.pressed(KeyCode::KeyW) { 1.0f32 }
+                else if keys.pressed(KeyCode::KeyS) { -1.0 }
+                else { 0.0 };
 
-    if keys.pressed(KeyCode::KeyW) { dy = 1; }
-    else if keys.pressed(KeyCode::KeyS) { dy = -1; }
-    else if keys.pressed(KeyCode::KeyA) { dx = -1; }
-    else if keys.pressed(KeyCode::KeyD) { dx = 1; }
+    // Rotate input by camera yaw so WASD follows camera orientation
+    let yaw = arm.as_ref().map(|a| a.yaw).unwrap_or(0.0);
+    let cos_y = yaw.cos();
+    let sin_y = yaw.sin();
+
+    // Camera forward = -Z in 3D = +Y in game grid (north)
+    // Camera right = +X in 3D = +X in game grid (east)
+    // After yaw rotation:
+    let world_x = raw_x * cos_y + raw_y * sin_y;
+    let world_y = -raw_x * sin_y + raw_y * cos_y;
+
+    // Snap to nearest cardinal direction
+    let (dx, dy): (i32, i32) = if world_x.abs() < 0.01 && world_y.abs() < 0.01 {
+        (0, 0)
+    } else if world_x.abs() > world_y.abs() {
+        if world_x > 0.0 { (1, 0) } else { (-1, 0) }
+    } else {
+        if world_y > 0.0 { (0, 1) } else { (0, -1) }
+    };
 
     if dx != 0 || dy != 0 {
         let nx = (gp.x as i32 + dx) as u16;

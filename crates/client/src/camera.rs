@@ -19,12 +19,12 @@ use crate::components::*;
 // Orthographic 2.5D constants
 // ===========================================================================
 
-/// Y-compression ratio: vertical = 82% of horizontal.
-/// Mild tilt — works WITH the 2.5D tile art (front faces), not against it.
-pub const Y_RATIO: f32 = 0.78;
+/// Y-compression ratio: vertical = 72% of horizontal.
+/// Clear ground tilt — combined with 2.5D tile art front faces.
+pub const Y_RATIO: f32 = 0.72;
 
-/// Camera look-ahead in tiles — player sits at bottom ~35% of screen.
-pub const LOOK_AHEAD_TILES: f32 = 4.0;
+/// Camera look-ahead in tiles — player at bottom ~30%, see more ahead.
+pub const LOOK_AHEAD_TILES: f32 = 5.0;
 
 /// How many tiles wide the viewport shows.
 pub const VISIBLE_TILES_WIDE: f32 = 20.0;

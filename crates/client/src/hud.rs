@@ -332,17 +332,10 @@ pub fn game_timer_tick(
 ) {
     let Some(ref mut timer) = timer else { return };
 
-    // Only tick the timer client-side for SinglePlayer.
-    // For MP/BR the server syncs the timer via TimerSyncMsg.
-    match *mode.get() {
-        GameMode::SinglePlayer => {
-            timer.remaining -= time.delta_secs();
-        }
-        GameMode::ClassicMultiplayer | GameMode::BattleRoyale => {
-            // Server-authoritative timer — don't tick locally
-        }
-        _ => return,
-    }
+    // All modes tick locally for smooth display.
+    // MP/BR timer is corrected by server TimerSyncMsg every 0.1s.
+    if *mode.get() == GameMode::Menu { return; }
+    timer.remaining -= time.delta_secs();
 
     if timer.remaining <= 0.0 && go_ui.is_empty() {
         timer.remaining = 0.0;

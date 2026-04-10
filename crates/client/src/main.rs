@@ -145,7 +145,6 @@ fn main() {
             rendering::update_big_player_visual,
             rendering::chunked_tile_renderer,
             rendering::y_sort_system,
-            rendering::depth_scale_system,
             rendering::update_player_sprite_direction,
             rendering::update_minimap,
             rendering::screen_shake_system,

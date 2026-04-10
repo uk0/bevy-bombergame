@@ -132,11 +132,6 @@ pub fn receive_explosion_msg(
         }
 
         if let Some(ref sprites) = sprites {
-            let exp_pos = Vec3::new(
-                msg.x as f32 * TILE_SIZE + TILE_SIZE * 0.5,
-                msg.y as f32 * TILE_SIZE + TILE_SIZE * 0.5,
-                50.0,
-            );
             commands.spawn((
                 ExplosionSprite,
                 Explosion::new(PlayerId(0)),
@@ -150,11 +145,11 @@ pub fn receive_explosion_msg(
                     anchor: Anchor::Center,
                     ..default()
                 },
-                Transform {
-                    translation: exp_pos,
-                    scale: Vec3::new(1.1, 0.75, 1.0),
-                    ..default()
-                },
+                Transform::from_xyz(
+                    msg.x as f32 * TILE_SIZE + TILE_SIZE * 0.5,
+                    msg.y as f32 * TILE_SIZE + TILE_SIZE * 0.5,
+                    50.0,
+                ),
                 SpriteAnimation {
                     first_frame: 0,
                     frame_count: 5,
@@ -423,15 +418,11 @@ pub fn receive_bomb_placed_msg(
                     anchor: Anchor::Center,
                     ..default()
                 },
-                Transform {
-                    translation: Vec3::new(
-                        msg.x as f32 * TILE_SIZE + TILE_SIZE * 0.5,
-                        msg.y as f32 * TILE_SIZE + TILE_SIZE * 0.5,
-                        2.0,
-                    ),
-                    scale: Vec3::new(1.05, 0.80, 1.0),
-                    ..default()
-                },
+                Transform::from_xyz(
+                    msg.x as f32 * TILE_SIZE + TILE_SIZE * 0.5,
+                    msg.y as f32 * TILE_SIZE + TILE_SIZE * 0.5,
+                    2.0,
+                ),
                 SpriteAnimation {
                     first_frame: 0,
                     frame_count: 3,

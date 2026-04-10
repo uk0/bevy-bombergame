@@ -115,15 +115,11 @@ pub fn player_input(
                 anchor: Anchor::Center,
                 ..default()
             },
-            Transform {
-                translation: Vec3::new(
-                    gp.x as f32 * TILE_SIZE + TILE_SIZE * 0.5,
-                    gp.y as f32 * TILE_SIZE + TILE_SIZE * 0.5,
-                    2.0,
-                ),
-                scale: Vec3::new(1.05, 0.80, 1.0),
-                ..default()
-            },
+            Transform::from_xyz(
+                gp.x as f32 * TILE_SIZE + TILE_SIZE * 0.5,
+                gp.y as f32 * TILE_SIZE + TILE_SIZE * 0.5,
+                2.0,
+            ),
             SpriteAnimation {
                 first_frame: 0,
                 frame_count: 3,

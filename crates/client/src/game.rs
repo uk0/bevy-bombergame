@@ -290,12 +290,7 @@ pub fn bomb_tick_system(
             }
 
             // Spawn explosion visual (z=50 — always on top)
-            // Centered anchor + slight Y squash for perspective-correct ground explosion
-            let exp_pos = Vec3::new(
-                tile.x as f32 * TILE_SIZE + TILE_SIZE * 0.5,
-                tile.y as f32 * TILE_SIZE + TILE_SIZE * 0.5,
-                50.0,
-            );
+            // No manual scale — perspective camera handles spatial foreshortening
             commands.spawn((
                 ExplosionSprite,
                 Explosion::new(owner),
@@ -309,12 +304,11 @@ pub fn bomb_tick_system(
                     anchor: Anchor::Center,
                     ..default()
                 },
-                Transform {
-                    translation: exp_pos,
-                    // Y squash to match 3/4 perspective tilt
-                    scale: Vec3::new(1.1, 0.75, 1.0),
-                    ..default()
-                },
+                Transform::from_xyz(
+                    tile.x as f32 * TILE_SIZE + TILE_SIZE * 0.5,
+                    tile.y as f32 * TILE_SIZE + TILE_SIZE * 0.5,
+                    50.0,
+                ),
                 SpriteAnimation {
                     first_frame: 0,
                     frame_count: 5,

@@ -266,7 +266,7 @@ fn handle_room_requests(
     mut join_events: EventReader<ServerReceiveMessage<JoinRoomRequest>>,
     mut server_rooms: ResMut<ServerRooms>,
     mut game_room: ResMut<GameRoom>,
-    server_map: Res<ServerMap>,
+    mut server_map: ResMut<ServerMap>,
     mut spawn_points: ResMut<ServerSpawnPoints>,
     mode: Res<ActiveGameMode>,
     mut commands: Commands,
@@ -341,7 +341,7 @@ fn handle_room_requests(
             &JoinRoomResponse { room_id, success: true },
             NetworkTarget::Single(client_id),
         );
-        join_player_to_room(&mut server_rooms, &mut game_room, &server_map, &mut spawn_points,
+        join_player_to_room(&mut server_rooms, &mut game_room, &mut server_map, &mut spawn_points,
                             &mode, &mut commands, &mut connection_manager, &mut room_manager,
                             client_id, room_id,
                             &old_bombs, &old_explosions, &old_powerups, &old_players);
@@ -364,7 +364,7 @@ fn handle_room_requests(
         );
 
         if success {
-            join_player_to_room(&mut server_rooms, &mut game_room, &server_map, &mut spawn_points,
+            join_player_to_room(&mut server_rooms, &mut game_room, &mut server_map, &mut spawn_points,
                                 &mode, &mut commands, &mut connection_manager, &mut room_manager,
                                 client_id, room_id,
                                 &old_bombs, &old_explosions, &old_powerups, &old_players);
@@ -376,7 +376,7 @@ fn handle_room_requests(
 fn join_player_to_room(
     server_rooms: &mut ServerRooms,
     game_room: &mut GameRoom,
-    server_map: &ServerMap,
+    server_map: &mut ServerMap,
     _spawn_points: &mut ServerSpawnPoints,
     _mode: &ActiveGameMode,
     commands: &mut Commands,
@@ -514,9 +514,16 @@ fn join_player_to_room(
         room.timer_remaining = room.timer_total;
         room.timer_sync_cooldown = 0.0;
 
+        // Sync room map to global ServerMap so collision detection uses the correct map
+        if let Some(ref room_map) = room.map {
+            server_map.map = room_map.clone();
+            server_map.seed = room.map_seed;
+        }
+        _spawn_points.0 = room.spawn_points.clone();
+
         let map_seed = room.map_seed;
-        let map_width = room.map.as_ref().map(|m| m.width).unwrap_or(server_map.map.width);
-        let map_height = room.map.as_ref().map(|m| m.height).unwrap_or(server_map.map.height);
+        let map_width = server_map.map.width;
+        let map_height = server_map.map.height;
 
         // Send GameStartMsg to all players in the room
         for &pid in &room.players {

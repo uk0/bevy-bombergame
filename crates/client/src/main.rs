@@ -61,6 +61,9 @@ fn main() {
             }),
     );
 
+    // Tile render timer for skip-frame optimization
+    app.insert_resource(components::TileRenderTimer::default());
+
     // States
     app.init_state::<GamePhase>();
     app.init_state::<GameMode>();

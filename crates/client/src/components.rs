@@ -17,7 +17,7 @@ pub const MOVEMENT_LERP_SPEED: f32 = 12.0;
 pub const GAME_START_DELAY: f32 = 2.0;
 pub const BR_CAMERA_SCALE: f32 = 1.2;
 pub const CHUNK_RENDER_RADIUS: i32 = 18;
-pub const TILE_RENDER_RADIUS: i32 = 30;
+pub const TILE_RENDER_RADIUS: i32 = 22;
 
 // ---------------------------------------------------------------------------
 // Marker components
@@ -255,3 +255,12 @@ pub struct TileWall;
 /// Marker for 3D brick tiles
 #[derive(Component)]
 pub struct TileBrick;
+
+/// Marker for the single large ground plane entity
+#[derive(Component)]
+pub struct GroundPlane;
+
+/// Frame counter for skip-frame tile checking optimization.
+/// The full tile spawn/despawn pass only runs every 4 frames.
+#[derive(Resource, Default)]
+pub struct TileRenderTimer(pub u32);

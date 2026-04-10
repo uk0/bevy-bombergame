@@ -6,7 +6,7 @@
 
 use bevy::prelude::*;
 use bevy::input::mouse::{MouseMotion, MouseWheel};
-use bevy::pbr::{DistanceFog, FogFalloff};
+use bevy::pbr::{CascadeShadowConfigBuilder, DistanceFog, FogFalloff};
 
 use lightyear::prelude::client::*;
 
@@ -51,10 +51,11 @@ pub struct GameCamera;
 // ===========================================================================
 
 pub fn setup_camera(mut commands: Commands) {
-    // 3D perspective camera with atmospheric fog
+    // 3D perspective camera with atmospheric fog + MSAA disabled for perf
     commands.spawn((
         GameCamera,
         Camera3d::default(),
+        Msaa::Off,
         DistanceFog {
             color: Color::srgba(0.15, 0.15, 0.2, 1.0),
             falloff: FogFalloff::Linear {
@@ -67,14 +68,21 @@ pub fn setup_camera(mut commands: Commands) {
     ));
     commands.insert_resource(SpringArm::default());
 
-    // Directional sun light
+    // Directional sun light with optimized shadow cascades
     commands.spawn((
         DirectionalLight {
             illuminance: 12000.0,
             shadows_enabled: true,
+            shadow_depth_bias: 0.02,
+            shadow_normal_bias: 1.0,
             ..default()
         },
         Transform::from_rotation(Quat::from_euler(EulerRot::XYZ, -0.8, 0.3, 0.0)),
+        CascadeShadowConfigBuilder {
+            num_cascades: 1,
+            maximum_distance: 30.0,
+            ..default()
+        }.build(),
     ));
 
     // Ambient light

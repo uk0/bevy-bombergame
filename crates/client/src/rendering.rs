@@ -95,14 +95,37 @@ pub fn chunked_tile_renderer(
     map: Option<Res<MapResource>>,
     mats: Option<Res<GameMaterials>>,
     game_meshes: Option<Res<GameMeshes>>,
+    mut meshes: ResMut<Assets<Mesh>>,
     mut spawned: Option<ResMut<SpawnedTileSet>>,
+    mut timer: ResMut<TileRenderTimer>,
     existing_tiles: Query<(Entity, &TilePos), With<MapTile>>,
+    ground_plane: Query<Entity, With<GroundPlane>>,
 ) {
     let Ok(cam_tf) = camera.get_single() else { return };
     let Some(map) = map else { return };
     let Some(mats) = mats else { return };
     let Some(game_meshes) = game_meshes else { return };
     let Some(ref mut spawned) = spawned else { return };
+
+    // Spawn a single large ground plane covering the entire map (once)
+    if ground_plane.is_empty() {
+        let w = map.0.width as f32;
+        let h = map.0.height as f32;
+        let ground_mesh = meshes.add(Plane3d::default().mesh().size(w, h));
+        commands.spawn((
+            GroundPlane,
+            MapTile,
+            Mesh3d(ground_mesh),
+            MeshMaterial3d(mats.ground.clone()),
+            Transform::from_xyz(w / 2.0, 0.0, -(h / 2.0)),
+        ));
+    }
+
+    // Skip-frame optimization: only run full tile check every 4 frames
+    timer.0 = timer.0.wrapping_add(1);
+    if timer.0 % 4 != 0 {
+        return;
+    }
 
     // Camera is in 3D world coords — convert to grid
     let cam_gx = cam_tf.translation.x.floor() as i32;
@@ -113,18 +136,24 @@ pub fn chunked_tile_renderer(
     let min_y = (cam_gy - TILE_RENDER_RADIUS).max(0) as u16;
     let max_y = ((cam_gy + TILE_RENDER_RADIUS) as u16).min(map.0.height - 1);
 
-    // Despawn tiles outside range
+    // Batch despawn: collect entities to despawn first, then despawn all at once
     let despawn_margin: u16 = 3;
-    for (entity, tp) in &existing_tiles {
-        if tp.x + despawn_margin < min_x || tp.x > max_x + despawn_margin
-            || tp.y + despawn_margin < min_y || tp.y > max_y + despawn_margin
-        {
-            spawned.0.remove(&(tp.x, tp.y));
-            commands.entity(entity).despawn();
-        }
+    let to_despawn: Vec<(Entity, u16, u16)> = existing_tiles
+        .iter()
+        .filter(|(_, tp)| {
+            tp.x + despawn_margin < min_x || tp.x > max_x + despawn_margin
+                || tp.y + despawn_margin < min_y || tp.y > max_y + despawn_margin
+        })
+        .map(|(entity, tp)| (entity, tp.x, tp.y))
+        .collect();
+
+    for (entity, tx, ty) in to_despawn {
+        spawned.0.remove(&(tx, ty));
+        commands.entity(entity).despawn();
     }
 
     // Spawn tiles inside range that don't exist yet
+    // Only spawn walls and bricks — ground is handled by the single plane above
     for y in min_y..=max_y {
         for x in min_x..=max_x {
             if spawned.0.contains(&(x, y)) {
@@ -133,15 +162,6 @@ pub fn chunked_tile_renderer(
             let tile = map.0.get(x, y);
             let center_x = x as f32 + 0.5;
             let center_z = -(y as f32 + 0.5);
-
-            // Always spawn ground plane at Y=0
-            commands.spawn((
-                MapTile,
-                TilePos { x, y },
-                Mesh3d(game_meshes.ground_tile.clone()),
-                MeshMaterial3d(mats.ground.clone()),
-                Transform::from_xyz(center_x, 0.0, center_z),
-            ));
 
             // For walls: cuboid sitting on ground (Y center = 0.5)
             if tile == TileKind::Wall {

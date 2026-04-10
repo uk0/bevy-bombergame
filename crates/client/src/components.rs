@@ -1,0 +1,214 @@
+// ==========================================================================
+// Components, Resources, and Constants used across client modules
+// ==========================================================================
+
+use bevy::prelude::*;
+use rand::Rng;
+use bombergame_shared::components::*;
+use bombergame_shared::map::GameMap;
+
+// ---------------------------------------------------------------------------
+// Constants
+// ---------------------------------------------------------------------------
+
+pub const ANIM_FPS: f32 = 8.0;
+pub const CAMERA_LERP_SPEED: f32 = 5.0;
+pub const MOVEMENT_LERP_SPEED: f32 = 12.0;
+pub const GAME_START_DELAY: f32 = 2.0;
+pub const BR_CAMERA_SCALE: f32 = 1.2;
+pub const CHUNK_RENDER_RADIUS: i32 = 18;
+pub const TILE_RENDER_RADIUS: i32 = 22;
+
+// ---------------------------------------------------------------------------
+// Marker components
+// ---------------------------------------------------------------------------
+
+#[derive(Component)]
+pub struct MenuUi;
+
+#[derive(Component)]
+pub struct GameOverUi;
+
+#[derive(Component)]
+pub struct HudRoot;
+
+#[derive(Component)]
+pub struct ScoreboardUi;
+
+#[derive(Component)]
+pub struct MapTile;
+
+#[derive(Component)]
+pub struct BombSprite;
+
+#[derive(Component)]
+pub struct ExplosionSprite;
+
+#[derive(Component)]
+pub struct PowerupSprite;
+
+#[derive(Component)]
+pub struct LocalPlayerMarker;
+
+#[derive(Component)]
+pub struct AiBot {
+    pub id: PlayerId,
+}
+
+#[derive(Component)]
+pub struct TileOverlay;
+
+#[derive(Component)]
+pub struct TileShadow;
+
+#[derive(Component)]
+pub struct BrTileOverlay;
+
+#[derive(Component)]
+pub struct KillFeedEntry {
+    pub timer: Timer,
+}
+
+#[derive(Component)]
+pub struct HudScoreText;
+
+#[derive(Component)]
+pub struct HudAliveText;
+
+#[derive(Component)]
+pub struct HudBombText;
+
+#[derive(Component)]
+pub struct HudHpText;
+
+#[derive(Component)]
+pub struct HudRangeText;
+
+#[derive(Component)]
+pub struct HudSpeedText;
+
+#[derive(Component)]
+pub struct HudPlayerIcon;
+
+#[derive(Component)]
+pub struct KillFeedRoot;
+
+#[derive(Component)]
+pub struct DeathPopup;
+
+#[derive(Component)]
+pub struct TilePos {
+    pub x: u16,
+    pub y: u16,
+}
+
+#[derive(Component)]
+pub struct NicknamePopup;
+
+#[derive(Component)]
+pub struct NicknameInputText;
+
+#[derive(Component)]
+pub struct NicknameLabel;
+
+/// Knife attack cooldown component
+#[derive(Component)]
+pub struct KnifeAttack {
+    pub cooldown: Timer,
+}
+
+impl Default for KnifeAttack {
+    fn default() -> Self {
+        Self {
+            cooldown: Timer::from_seconds(0.5, TimerMode::Once),
+        }
+    }
+}
+
+/// Minimap root UI node
+#[derive(Component)]
+pub struct MinimapRoot;
+
+/// Individual minimap dot for a player
+#[derive(Component)]
+pub struct MinimapDot;
+
+// ---------------------------------------------------------------------------
+// Resources
+// ---------------------------------------------------------------------------
+
+/// Stores the local netcode client ID for game-over winner comparison.
+#[derive(Resource)]
+pub struct LocalClientId(pub u64);
+
+/// Tracks bomb press across frames so FixedPreUpdate doesn't miss just_pressed
+#[derive(Resource, Default)]
+pub struct PendingBombPress(pub bool);
+
+/// Tracks which tiles are currently spawned for chunked rendering
+#[derive(Resource, Default)]
+pub struct SpawnedTileSet(pub std::collections::HashSet<(u16, u16)>);
+
+#[derive(Resource)]
+pub struct MapResource(pub GameMap);
+
+#[derive(Resource)]
+pub struct LocalPlayerId(pub PlayerId);
+
+#[derive(Resource)]
+pub struct GameStartTimer(pub Timer);
+
+#[derive(Resource)]
+pub struct SpawnPoints(pub Vec<GridPosition>);
+
+#[derive(Resource, Default)]
+pub struct BrHudState {
+    pub alive_count: u32,
+    pub total_count: u32,
+    pub zone_phase: u8,
+}
+
+/// Stores the local player's chosen nickname.
+#[derive(Resource)]
+pub struct LocalNickname(pub String);
+
+impl Default for LocalNickname {
+    fn default() -> Self {
+        let n: u32 = rand::thread_rng().gen_range(1000..9999);
+        Self(format!("Player_{}", n))
+    }
+}
+
+/// Tracks which multiplayer mode was selected before the nickname popup.
+#[derive(Resource)]
+pub struct PendingMultiplayerMode(pub GameMode);
+
+// ---------------------------------------------------------------------------
+// Movement state for smooth tile-to-tile lerp
+// ---------------------------------------------------------------------------
+
+#[derive(Component)]
+pub struct MovementState {
+    pub target: Vec2,
+    pub moving: bool,
+}
+
+impl Default for MovementState {
+    fn default() -> Self {
+        Self {
+            target: Vec2::ZERO,
+            moving: false,
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Animation
+// ---------------------------------------------------------------------------
+
+#[derive(Component)]
+pub struct SpriteAnimation {
+    pub first_frame: usize,
+    pub frame_count: usize,
+    pub timer: Timer,
+}

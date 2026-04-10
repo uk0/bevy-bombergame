@@ -22,3 +22,14 @@ docs/
 
 # Claude
 CLAUDE.md
+.claude/
+
+# Private files
+*_article
+proxy/
+*.docx
+*.doc
+*.xlsx
+*.csv
+userdata/
+session/

@@ -21,10 +21,18 @@ use crate::components::*;
 // 2.5D Y-sort Z calculation
 // ===========================================================================
 
+/// Z-order layer constants — ALL values < 0.01 to avoid perspective offset.
+/// With camera at Z=420, max offset at z=0.008 is 420/419.992 = 0.002% (invisible).
+pub const Z_GROUND: f32 = 0.0;
+pub const Z_WALL_BASE: f32 = 0.001;
+pub const Z_ENTITY_BASE: f32 = 0.003;
+pub const Z_EXPLOSION: f32 = 0.006;
+
 /// Calculate z-order for 2.5D 3/4 top-down perspective.
 /// Objects closer to the camera (lower Y / south) render in front (higher Z).
+/// All Z values stay < 0.01 to prevent perspective projection offset.
 fn y_sort_z(base_layer: f32, world_y: f32, map_height: f32) -> f32 {
-    base_layer + (map_height - world_y / TILE_SIZE) * 0.01
+    base_layer + (map_height - world_y / TILE_SIZE) * 0.000005
 }
 
 // ===========================================================================
@@ -165,7 +173,7 @@ pub fn chunked_tile_renderer(
 
                 // Overlay sprite with Y-sorted z for proper 2.5D occlusion.
                 // Southern walls (lower Y) get higher z → render in front of northern walls.
-                let overlay_z = y_sort_z(1.0, world_pos.y, map.0.height as f32);
+                let overlay_z = y_sort_z(Z_WALL_BASE, world_pos.y, map.0.height as f32);
                 commands.spawn((
                     MapTile,
                     TileOverlay,

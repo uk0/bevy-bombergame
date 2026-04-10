@@ -119,7 +119,7 @@ pub fn ai_bot_system(
                     BombSprite,
                     Bomb::new(player.id, range, remote),
                     GridPosition::new(my_x, my_y),
-                    YSorted { base_layer: 1.0 },
+                    YSorted { base_layer: crate::rendering::Z_ENTITY_BASE },
                     Sprite {
                         image: sprites.bomb.clone(),
                         texture_atlas: Some(TextureAtlas {
@@ -132,7 +132,7 @@ pub fn ai_bot_system(
                     Transform::from_xyz(
                         my_x as f32 * TILE_SIZE + TILE_SIZE * 0.5,
                         my_y as f32 * TILE_SIZE + TILE_SIZE * 0.5,
-                        2.0,
+                        crate::rendering::Z_ENTITY_BASE,
                     ),
                     SpriteAnimation {
                         first_frame: 0,

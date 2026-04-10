@@ -124,7 +124,7 @@ fn setup_singleplayer(commands: &mut Commands, sprites: Option<&SpriteAssets>) {
             Velocity::default(),
             Health::default(),
             MovementState { target: world_pos, moving: false },
-            YSorted { base_layer: 1.0 },
+            YSorted { base_layer: crate::rendering::Z_ENTITY_BASE },
             Sprite {
                 image: sprites.players.clone(),
                 texture_atlas: Some(TextureAtlas {
@@ -134,7 +134,7 @@ fn setup_singleplayer(commands: &mut Commands, sprites: Option<&SpriteAssets>) {
                 anchor: Anchor::BottomLeft,
                 ..default()
             },
-            Transform::from_translation(world_pos.extend(3.0)),
+            Transform::from_translation(world_pos.extend(crate::rendering::Z_ENTITY_BASE)),
             SpriteAnimation {
                 first_frame: sprite_index,
                 frame_count: 3,
@@ -274,7 +274,7 @@ pub fn bomb_tick_system(
                         PowerupSprite,
                         Powerup { kind },
                         GridPosition::new(tile.x, tile.y),
-                        YSorted { base_layer: 0.8 },
+                        YSorted { base_layer: crate::rendering::Z_ENTITY_BASE },
                         Sprite {
                             image: sprites.powerups.clone(),
                             texture_atlas: Some(TextureAtlas {
@@ -284,7 +284,7 @@ pub fn bomb_tick_system(
                             anchor: Anchor::BottomLeft,
                             ..default()
                         },
-                        Transform::from_translation(tile.to_world().extend(2.0)),
+                        Transform::from_translation(tile.to_world().extend(crate::rendering::Z_ENTITY_BASE)),
                     ));
                 }
             }
@@ -307,7 +307,7 @@ pub fn bomb_tick_system(
                 Transform::from_xyz(
                     tile.x as f32 * TILE_SIZE + TILE_SIZE * 0.5,
                     tile.y as f32 * TILE_SIZE + TILE_SIZE * 0.5,
-                    50.0,
+                    crate::rendering::Z_EXPLOSION,
                 ),
                 SpriteAnimation {
                     first_frame: 0,
@@ -675,7 +675,7 @@ fn reset_round(
         let world_pos = sp.to_world();
         mv.target = world_pos;
         mv.moving = false;
-        tf.translation = world_pos.extend(3.0);
+        tf.translation = world_pos.extend(crate::rendering::Z_ENTITY_BASE);
         idx += 1;
     }
 

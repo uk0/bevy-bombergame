@@ -148,7 +148,7 @@ pub fn receive_explosion_msg(
                 Transform::from_xyz(
                     msg.x as f32 * TILE_SIZE + TILE_SIZE * 0.5,
                     msg.y as f32 * TILE_SIZE + TILE_SIZE * 0.5,
-                    50.0,
+                    crate::rendering::Z_EXPLOSION,
                 ),
                 SpriteAnimation {
                     first_frame: 0,
@@ -270,7 +270,7 @@ pub fn receive_powerup_spawn_msg(
                 PowerupSprite,
                 Powerup { kind: msg.kind },
                 GridPosition::new(msg.x, msg.y),
-                YSorted { base_layer: 0.8 },
+                YSorted { base_layer: crate::rendering::Z_ENTITY_BASE },
                 Sprite {
                     image: sprites.powerups.clone(),
                     texture_atlas: Some(TextureAtlas {
@@ -280,7 +280,7 @@ pub fn receive_powerup_spawn_msg(
                     anchor: Anchor::BottomLeft,
                     ..default()
                 },
-                Transform::from_translation(pos.to_world().extend(2.0)),
+                Transform::from_translation(pos.to_world().extend(crate::rendering::Z_ENTITY_BASE)),
             ));
         }
     }
@@ -408,7 +408,7 @@ pub fn receive_bomb_placed_msg(
                 BombSprite,
                 Bomb::new(PlayerId(msg.owner_color_idx as u32), 1, false),
                 GridPosition::new(msg.x, msg.y),
-                YSorted { base_layer: 1.0 },
+                YSorted { base_layer: crate::rendering::Z_ENTITY_BASE },
                 Sprite {
                     image: sprites.bomb.clone(),
                     texture_atlas: Some(TextureAtlas {
@@ -421,7 +421,7 @@ pub fn receive_bomb_placed_msg(
                 Transform::from_xyz(
                     msg.x as f32 * TILE_SIZE + TILE_SIZE * 0.5,
                     msg.y as f32 * TILE_SIZE + TILE_SIZE * 0.5,
-                    2.0,
+                    crate::rendering::Z_ENTITY_BASE,
                 ),
                 SpriteAnimation {
                     first_frame: 0,
@@ -458,7 +458,7 @@ pub fn handle_predicted_spawn(
         // Add InputMarker so lightyear knows to buffer/send inputs for this entity
         commands.entity(entity).insert((
             lightyear::inputs::native::InputMarker::<PlayerInput>::default(),
-            YSorted { base_layer: 1.0 },
+            YSorted { base_layer: crate::rendering::Z_ENTITY_BASE },
             Sprite {
                 image: sprites.players.clone(),
                 texture_atlas: Some(TextureAtlas {
@@ -468,7 +468,7 @@ pub fn handle_predicted_spawn(
                 anchor: Anchor::BottomLeft,
                 ..default()
             },
-            Transform::from_translation(net_pos.0.extend(3.0)),
+            Transform::from_translation(net_pos.0.extend(crate::rendering::Z_ENTITY_BASE)),
             SpriteAnimation {
                 first_frame: sprite_idx,
                 frame_count: 3,
@@ -517,7 +517,7 @@ pub fn handle_interpolated_spawn(
         let sprite_idx = color_row * 12 + 1;
 
         commands.entity(entity).insert((
-            YSorted { base_layer: 1.0 },
+            YSorted { base_layer: crate::rendering::Z_ENTITY_BASE },
             Sprite {
                 image: sprites.players.clone(),
                 texture_atlas: Some(TextureAtlas {
@@ -527,7 +527,7 @@ pub fn handle_interpolated_spawn(
                 anchor: Anchor::BottomLeft,
                 ..default()
             },
-            Transform::from_translation(net_pos.0.extend(3.0)),
+            Transform::from_translation(net_pos.0.extend(crate::rendering::Z_ENTITY_BASE)),
             SpriteAnimation {
                 first_frame: sprite_idx,
                 frame_count: 3,

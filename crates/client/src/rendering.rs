@@ -23,10 +23,11 @@ use crate::components::*;
 // ===========================================================================
 
 /// Convert pixel-space position (shared game logic) to 3D world coords.
-/// Game logic uses (gx * TILE_SIZE, gy * TILE_SIZE) pixel coords.
+/// Game logic uses (gx * TILE_SIZE, gy * TILE_SIZE) as tile origin (bottom-left).
+/// We add +0.5 tile offset to CENTER the entity on the tile.
 /// 3D world: X=right, Y=up, Z=south (positive Z toward camera).
 pub fn pixel_to_3d(px: f32, py: f32, height: f32) -> Vec3 {
-    Vec3::new(px / TILE_SIZE, height, -py / TILE_SIZE)
+    Vec3::new(px / TILE_SIZE + 0.5, height, -(py / TILE_SIZE + 0.5))
 }
 
 /// Convert grid coordinates to 3D center of tile.
@@ -35,8 +36,9 @@ pub fn grid_to_3d(gx: u16, gy: u16, height: f32) -> Vec3 {
 }
 
 /// Convert 3D world position back to pixel-space Vec2 for game logic.
+/// Reverse of pixel_to_3d: subtract the 0.5 tile center offset.
 pub fn world3d_to_pixel(pos: Vec3) -> Vec2 {
-    Vec2::new(pos.x * TILE_SIZE, -pos.z * TILE_SIZE)
+    Vec2::new((pos.x - 0.5) * TILE_SIZE, (-pos.z - 0.5) * TILE_SIZE)
 }
 
 // ===========================================================================

@@ -689,7 +689,123 @@ fn generate_players(out: &Path) {
     println!("  players.png (4 colors x 4 dirs x 3 frames)");
 }
 
-/// Draw a single Bomberman character with full 3D volume
+/// Multi-stop color gradient: given t in [0,1] and N color stops evenly spaced,
+/// smoothly interpolate between them.
+fn multi_lerp(t: f32, stops: &[Rgba<u8>]) -> Rgba<u8> {
+    let t = t.clamp(0.0, 1.0);
+    let n = stops.len();
+    if n == 0 { return rgba(0, 0, 0, 255); }
+    if n == 1 { return stops[0]; }
+    let seg = (n - 1) as f32;
+    let idx = (t * seg).min(seg - 0.001);
+    let i = idx as usize;
+    let local_t = idx - i as f32;
+    mix_color(stops[i], stops[i + 1], local_t)
+}
+
+/// Draw a sphere with smooth per-pixel gradient lighting (upper-left light source).
+/// Uses 5 color stops blended via distance from light.
+fn smooth_sphere(
+    img: &mut RgbaImage,
+    cx: i32, cy: i32, r: i32,
+    stops: &[Rgba<u8>],  // highlight -> light -> mid -> shadow -> deep
+) {
+    if r <= 0 { return; }
+    let rf = r as f32;
+    let light_x = cx as f32 - rf * 0.4;
+    let light_y = cy as f32 - rf * 0.4;
+    let max_dist = rf * 1.8;
+    for dy in -(r + 1)..=(r + 1) {
+        for dx in -(r + 1)..=(r + 1) {
+            let px = cx + dx;
+            let py = cy + dy;
+            let dist_sq = (dx * dx + dy * dy) as f32;
+            let edge_r = rf + 0.5;
+            if dist_sq > edge_r * edge_r { continue; }
+            // Anti-alias the edge
+            let dist_from_center = dist_sq.sqrt();
+            if dist_from_center > rf {
+                // Sub-pixel edge: semi-transparent
+                let alpha = ((edge_r - dist_from_center) * 255.0).clamp(0.0, 255.0) as u8;
+                let dt = ((px as f32 - light_x).powi(2) + (py as f32 - light_y).powi(2)).sqrt();
+                let t = (dt / max_dist).clamp(0.0, 1.0);
+                let mut c = multi_lerp(t, stops);
+                c[3] = alpha;
+                blend_pixel(img, px, py, c);
+            } else {
+                let dt = ((px as f32 - light_x).powi(2) + (py as f32 - light_y).powi(2)).sqrt();
+                let t = (dt / max_dist).clamp(0.0, 1.0);
+                let c = multi_lerp(t, stops);
+                set_pixel(img, px, py, c);
+            }
+        }
+    }
+}
+
+/// Draw an anti-aliased circle outline. Full black for main outline pixels,
+/// semi-transparent at sub-pixel edges for smoothness.
+fn aa_circle_outline(img: &mut RgbaImage, cx: i32, cy: i32, r: i32, thickness: f32) {
+    let rf = r as f32;
+    let outer = rf + thickness * 0.5;
+    let inner = rf - thickness * 0.5;
+    let span = (outer + 1.0) as i32;
+    for dy in -span..=span {
+        for dx in -span..=span {
+            let d = ((dx * dx + dy * dy) as f32).sqrt();
+            if d > outer + 0.7 || d < inner - 0.7 { continue; }
+            let alpha;
+            if d >= inner && d <= outer {
+                alpha = 255;
+            } else if d > outer {
+                alpha = ((outer + 0.7 - d) / 0.7 * 255.0).clamp(0.0, 255.0) as u8;
+            } else {
+                alpha = ((d - (inner - 0.7)) / 0.7 * 255.0).clamp(0.0, 255.0) as u8;
+            }
+            if alpha > 0 {
+                blend_pixel(img, cx + dx, cy + dy, rgba(0, 0, 0, alpha));
+            }
+        }
+    }
+}
+
+/// Draw a barrel-shaped body (wider at center) with cylindrical shading and cloth texture.
+fn draw_barrel_body(
+    img: &mut RgbaImage,
+    cx: i32, top_y: i32, height: i32, base_half_w: i32,
+    highlight: Rgba<u8>, light: Rgba<u8>, shadow: Rgba<u8>,
+) {
+    let center_dy = height as f32 * 0.45;
+    for dy in 0..height {
+        // Barrel shape: widest at center_dy, narrower at top and bottom
+        let dist_from_center = ((dy as f32 - center_dy) / center_dy).abs();
+        let squeeze = (dist_from_center * 1.5).min(1.0);
+        let hw = base_half_w as f32 - squeeze * 1.5;
+        let hw_i = hw.round() as i32;
+        for dx in -hw_i..=hw_i {
+            let t = (dx as f32 + hw) / (2.0 * hw);
+            // Smooth cylindrical shading using cosine falloff
+            let shade = (t * std::f32::consts::PI).cos() * 0.5 + 0.5; // 1 at left, 0 at right
+            let c = if shade > 0.65 {
+                let local = (shade - 0.65) / 0.35;
+                mix_color(light, highlight, local)
+            } else if shade > 0.35 {
+                light
+            } else {
+                let local = (0.35 - shade) / 0.35;
+                mix_color(light, shadow, local)
+            };
+            // Cloth texture: subtle darkening every 2 rows
+            let py = top_y + dy;
+            let mut final_c = c;
+            if dy % 3 == 2 {
+                final_c = mix_color(c, rgba(0, 0, 0, 255), 0.04);
+            }
+            set_pixel(img, cx + dx, py, final_c);
+        }
+    }
+}
+
+/// Draw a single Bomberman character with high-quality pixel art shading
 fn draw_bomberman(
     img: &mut RgbaImage,
     ox: i32,
@@ -700,21 +816,27 @@ fn draw_bomberman(
     accent_light: Rgba<u8>,
     accent_dark: Rgba<u8>,
 ) {
-    // Head shading colors (4-tone sphere)
-    let head_highlight = rgb(255, 255, 255);
-    let head_light = rgb(245, 240, 235);
-    let head_shadow = rgb(210, 205, 200);
-    let head_deep = rgb(180, 175, 170);
+    // 5-stop head sphere gradient (highlight -> cream -> warm gray -> cool shadow -> edge)
+    let head_stops = [
+        rgb(255, 255, 255),   // pure white highlight
+        rgb(248, 244, 238),   // cream
+        rgb(228, 224, 218),   // warm mid
+        rgb(200, 196, 192),   // cool shadow
+        rgb(170, 167, 165),   // dark edge
+    ];
 
     // Body shading colors
-    let body_highlight = rgb(250, 250, 252);
-    let body_light = rgb(235, 235, 240);
-    let body_shadow = rgb(200, 200, 208);
-    let _body_deep = rgb(175, 175, 185);
+    let body_highlight = rgb(252, 252, 255);
+    let body_light = rgb(240, 240, 245);
+    let body_shadow = rgb(205, 205, 215);
+    let body_deep = rgb(180, 180, 192);
 
-    let black = rgb(0, 0, 0);
+    // Skin color for hands
+    let skin_light = rgb(248, 216, 184);
+    let skin_mid = rgb(240, 200, 168);
+    let skin_shadow = rgb(220, 180, 148);
 
-    // Body bob for walk animation
+    // Walk animation body bob (stride peaks)
     let body_bob: i32 = match frame {
         0 | 2 => 1,
         _ => 0,
@@ -722,206 +844,401 @@ fn draw_bomberman(
 
     let cx = ox + 16;
 
-    // --- Elliptical ground shadow at bottom ---
-    blend_ellipse(img, cx, oy + 29, 5, 2, rgba(0, 0, 0, 80));
+    // === GROUND SHADOW (perspective ellipse) ===
+    // Larger, softer shadow for realism
+    for dy in -2i32..=2 {
+        for dx in -5i32..=5 {
+            let ex = dx as f32 / 5.0;
+            let ey = dy as f32 / 2.0;
+            if ex * ex + ey * ey <= 1.0 {
+                let edge_dist = 1.0 - (ex * ex + ey * ey);
+                let alpha = (edge_dist * 100.0).min(60.0) as u8;
+                blend_pixel(img, cx + dx, oy + 29 + dy, rgba(0, 0, 0, alpha));
+            }
+        }
+    }
 
     let head_cy = oy + 10 + body_bob;
     let body_top = oy + 17 + body_bob;
 
-    // --- Legs (drawn first, behind body) ---
-    let leg_y = body_top + 8;
+    // Leg stride offset and arm swing
     let leg_offset: i32 = match frame {
         0 => 2,
         2 => -2,
         _ => 0,
     };
+    let arm_swing: i32 = match frame {
+        0 => 1,
+        2 => -1,
+        _ => 0,
+    };
 
-    // Left leg with outline and shading
-    let ll_x = cx - 4 + leg_offset;
-    fill_rect(img, ll_x - 1, leg_y - 1, 5, 5, black); // outline
-    shade_rect_cylinder(img, ll_x, leg_y, 3, 3,
-        body_highlight, body_light, body_shadow);
+    // === LEGS (back to front draw order) ===
+    let leg_y = body_top + 8;
 
-    // Left shoe (accent colored)
-    let ls_y = leg_y + 3;
-    fill_rect(img, ll_x - 2, ls_y - 1, 6, 3, black); // outline
-    shade_rect_cylinder(img, ll_x - 1, ls_y, 4, 1,
-        accent_light, accent, accent_dark);
+    // Helper closure: draw one leg with knee line and cylindrical shading
+    let draw_leg = |img: &mut RgbaImage, lx: i32, ly: i32| {
+        // Outline
+        fill_rect(img, lx - 1, ly - 1, 6, 7, rgb(0, 0, 0));
+        // Upper leg (white, cylindrical)
+        for dy in 0..3 {
+            for dx in 0..4 {
+                let t = dx as f32 / 3.0;
+                let shade = (t * std::f32::consts::PI).cos() * 0.5 + 0.5;
+                let c = if shade > 0.6 {
+                    mix_color(body_light, body_highlight, (shade - 0.6) / 0.4)
+                } else {
+                    mix_color(body_shadow, body_light, shade / 0.6)
+                };
+                set_pixel(img, lx + dx, ly + dy, c);
+            }
+        }
+        // Knee line (subtle darker)
+        for dx in 0..4 {
+            blend_pixel(img, lx + dx, ly + 2, rgba(0, 0, 0, 25));
+        }
+    };
 
-    // Right leg with outline and shading
+    // Helper closure: draw one shoe (elliptical, accent colored)
+    let draw_shoe = |img: &mut RgbaImage, sx: i32, sy: i32,
+                     al: Rgba<u8>, am: Rgba<u8>, ad: Rgba<u8>| {
+        // Shoe outline (elliptical shape)
+        for dy in -1i32..=2 {
+            for dx in -1i32..=5 {
+                let ex = (dx as f32 - 2.0) / 3.0;
+                let ey = (dy as f32 - 0.5) / 1.8;
+                if ex * ex + ey * ey <= 1.0 {
+                    set_pixel(img, sx + dx, sy + dy, rgb(0, 0, 0));
+                }
+            }
+        }
+        // Shoe fill with gradient
+        for dy in 0i32..=1 {
+            for dx in 0i32..=4 {
+                let ex = (dx as f32 - 2.0) / 2.5;
+                let ey = (dy as f32 - 0.3) / 1.2;
+                if ex * ex + ey * ey <= 1.0 {
+                    let t = dx as f32 / 4.0;
+                    let c = if t < 0.3 {
+                        al
+                    } else if t < 0.7 {
+                        am
+                    } else {
+                        ad
+                    };
+                    set_pixel(img, sx + dx, sy + dy, c);
+                }
+            }
+        }
+        // Specular highlight on shoe top
+        blend_pixel(img, sx + 1, sy, rgba(255, 255, 255, 50));
+        // Dark sole line
+        blend_pixel(img, sx + 1, sy + 1, rgba(0, 0, 0, 40));
+        blend_pixel(img, sx + 2, sy + 1, rgba(0, 0, 0, 40));
+        blend_pixel(img, sx + 3, sy + 1, rgba(0, 0, 0, 40));
+    };
+
+    // Left leg
+    let ll_x = cx - 5 + leg_offset;
+    draw_leg(img, ll_x, leg_y);
+    draw_shoe(img, ll_x - 1, leg_y + 3, accent_light, accent, accent_dark);
+
+    // Right leg
     let rl_x = cx + 1 - leg_offset;
-    fill_rect(img, rl_x - 1, leg_y - 1, 5, 5, black); // outline
-    shade_rect_cylinder(img, rl_x, leg_y, 3, 3,
-        body_highlight, body_light, body_shadow);
+    draw_leg(img, rl_x, leg_y);
+    draw_shoe(img, rl_x - 1, leg_y + 3, accent_light, accent, accent_dark);
 
-    // Right shoe
-    let rs_y = leg_y + 3;
-    fill_rect(img, rl_x - 1, rs_y - 1, 6, 3, black); // outline
-    shade_rect_cylinder(img, rl_x, rs_y, 4, 1,
-        accent_light, accent, accent_dark);
-
-    // --- Body (cylindrical volume with outline) ---
-    // Body outline
-    fill_rect(img, cx - 8, body_top - 1, 16, 10, black);
-    // Body with cylindrical shading
-    shade_rect_cylinder(img, cx - 7, body_top, 14, 8,
-        body_highlight, body_light, body_shadow);
-    // Vertical gradient on body (upper lighter, lower darker)
-    for y in 4..8 {
-        let alpha = ((y - 4) as f32 / 4.0 * 30.0) as u8;
-        for x in -7..7i32 {
-            blend_pixel(img, cx + x, body_top + y, rgba(0, 0, 0, alpha));
+    // === BODY (barrel-shaped with cloth texture) ===
+    // Body outline: barrel shape (1px wider than fill for outline)
+    {
+        let bh = 8i32;
+        let base_hw = 6i32; // same as fill, +1.0 below gives 1px outline
+        let center_dy = bh as f32 * 0.45;
+        for dy in 0..bh {
+            let dist_from_center = ((dy as f32 - center_dy) / center_dy).abs();
+            let squeeze = (dist_from_center * 1.5).min(1.0);
+            let hw = base_hw as f32 - squeeze * 1.5 + 1.0;
+            let hw_i = hw.round() as i32;
+            for dx in -hw_i..=hw_i {
+                set_pixel(img, cx + dx, body_top - 1 + dy, rgb(0, 0, 0));
+            }
+        }
+        // Top and bottom outline rows
+        for dx in -6i32..=6 {
+            set_pixel(img, cx + dx, body_top - 1, rgb(0, 0, 0));
         }
     }
+    // Body fill
+    draw_barrel_body(img, cx, body_top, 8, 6,
+        body_highlight, body_light, body_shadow);
 
-    // Accent belt (4px tall with 3-tone shading)
+    // Collar line (darker where head shadow falls on body)
+    for dx in -5i32..=5 {
+        blend_pixel(img, cx + dx, body_top, rgba(0, 0, 0, 30));
+    }
+
+    // === BELT / WAISTBAND (5px tall, accent colored with buckle) ===
     let belt_y = body_top + 4;
-    fill_rect(img, cx - 7, belt_y, 14, 4, accent);
-    // Belt 3-tone shading
-    for dy in 0..4 {
-        for dx in 0..14 {
-            let t = dx as f32 / 13.0;
-            let c = if t < 0.25 {
-                accent_light
-            } else if t < 0.75 {
-                accent
+    let belt_h = 5i32;
+    let belt_hw = 6i32;
+    // Belt with smooth cylindrical gradient
+    for dy in 0..belt_h {
+        for dx in -belt_hw..=belt_hw {
+            let t = (dx as f32 + belt_hw as f32) / (2.0 * belt_hw as f32);
+            let shade = (t * std::f32::consts::PI).cos() * 0.5 + 0.5;
+            let c = if shade > 0.6 {
+                mix_color(accent, accent_light, (shade - 0.6) / 0.4)
             } else {
-                accent_dark
+                mix_color(accent_dark, accent, shade / 0.6)
             };
-            set_pixel(img, cx - 7 + dx, belt_y + dy, c);
+            set_pixel(img, cx + dx, belt_y + dy, c);
         }
     }
-    // Belt top highlight
-    for dx in 0..14 {
-        blend_pixel(img, cx - 7 + dx, belt_y, rgba(255, 255, 255, 40));
+    // Belt top highlight line
+    for dx in -belt_hw..=belt_hw {
+        blend_pixel(img, cx + dx, belt_y, rgba(255, 255, 255, 55));
     }
+    // Belt bottom shadow line
+    for dx in -belt_hw..=belt_hw {
+        blend_pixel(img, cx + dx, belt_y + belt_h - 1, rgba(0, 0, 0, 45));
+    }
+    // Belt buckle (2x3 brighter rectangle in center)
+    for dy in 1..4 {
+        for dx in -1i32..=1 {
+            let buckle_c = lighten_color(accent_light, 30);
+            set_pixel(img, cx + dx, belt_y + dy, buckle_c);
+        }
+    }
+    // Buckle outline
+    blend_pixel(img, cx - 2, belt_y + 1, rgba(0, 0, 0, 50));
+    blend_pixel(img, cx - 2, belt_y + 2, rgba(0, 0, 0, 50));
+    blend_pixel(img, cx - 2, belt_y + 3, rgba(0, 0, 0, 50));
+    blend_pixel(img, cx + 2, belt_y + 1, rgba(0, 0, 0, 50));
+    blend_pixel(img, cx + 2, belt_y + 2, rgba(0, 0, 0, 50));
+    blend_pixel(img, cx + 2, belt_y + 3, rgba(0, 0, 0, 50));
 
-    // --- Arms (stubby, with 3-tone shading) ---
+    // === ARMS (4px wide, 6px long, cylindrical with hands) ===
+    let arm_top = body_top + 1;
+    let arm_len = 6i32;
+    let arm_w = 4i32;
+
+    // Helper closure: draw one arm with cylindrical shading and hand
+    let draw_arm = |img: &mut RgbaImage, ax: i32, ay: i32, flip: bool| {
+        // Arm outline
+        fill_rect(img, ax - 1, ay - 1, (arm_w + 2) as u32, (arm_len + 2) as u32, rgb(0, 0, 0));
+        // Arm cylindrical fill
+        for dy in 0..arm_len {
+            for dx in 0..arm_w {
+                let t = if flip { 1.0 - dx as f32 / (arm_w - 1) as f32 }
+                        else { dx as f32 / (arm_w - 1) as f32 };
+                let shade = (t * std::f32::consts::PI).cos() * 0.5 + 0.5;
+                let c = if shade > 0.6 {
+                    mix_color(body_light, body_highlight, (shade - 0.6) / 0.4)
+                } else {
+                    mix_color(body_deep, body_light, shade / 0.6)
+                };
+                set_pixel(img, ax + dx, ay + dy, c);
+            }
+        }
+        // Hand (3x2 oval, skin colored)
+        let hx = ax;
+        let hy = ay + arm_len;
+        fill_rect(img, hx - 1, hy - 1, (arm_w + 1) as u32, 3, rgb(0, 0, 0));
+        for dx in 0..3 {
+            set_pixel(img, hx + dx, hy, if dx == 0 { skin_light } else if dx == 1 { skin_mid } else { skin_shadow });
+            set_pixel(img, hx + dx, hy + 1, if dx == 0 { skin_mid } else { skin_shadow });
+        }
+    };
+
     match dir {
         2 => {
-            // Left facing: only left arm prominent
-            fill_rect(img, cx - 10, body_top, 4, 5, black);
-            shade_rect_cylinder(img, cx - 9, body_top + 1, 2, 3,
-                body_highlight, body_light, body_shadow);
-            // Hand
-            set_pixel(img, cx - 9, body_top + 4, rgb(250, 210, 180));
-            set_pixel(img, cx - 8, body_top + 4, rgb(230, 190, 160));
+            // LEFT: left arm prominent, slightly angled out
+            let ax = cx - 9 - arm_swing;
+            draw_arm(img, ax, arm_top, false);
         }
         3 => {
-            // Right facing: only right arm prominent
-            fill_rect(img, cx + 7, body_top, 4, 5, black);
-            shade_rect_cylinder(img, cx + 8, body_top + 1, 2, 3,
-                body_highlight, body_light, body_shadow);
-            set_pixel(img, cx + 8, body_top + 4, rgb(250, 210, 180));
-            set_pixel(img, cx + 9, body_top + 4, rgb(230, 190, 160));
+            // RIGHT: right arm prominent
+            let ax = cx + 6 + arm_swing;
+            draw_arm(img, ax, arm_top, true);
         }
         _ => {
-            // Both arms visible (front/back)
-            // Left arm
-            fill_rect(img, cx - 10, body_top, 4, 5, black);
-            shade_rect_cylinder(img, cx - 9, body_top + 1, 2, 3,
-                body_highlight, body_light, body_shadow);
-            set_pixel(img, cx - 9, body_top + 4, rgb(250, 210, 180));
-            set_pixel(img, cx - 8, body_top + 4, rgb(230, 190, 160));
-            // Right arm
-            fill_rect(img, cx + 7, body_top, 4, 5, black);
-            shade_rect_cylinder(img, cx + 8, body_top + 1, 2, 3,
-                body_highlight, body_light, body_shadow);
-            set_pixel(img, cx + 8, body_top + 4, rgb(250, 210, 180));
-            set_pixel(img, cx + 9, body_top + 4, rgb(230, 190, 160));
+            // FRONT/BACK: both arms visible, swinging opposite legs
+            let la_x = cx - 9 + arm_swing;
+            draw_arm(img, la_x, arm_top, false);
+            let ra_x = cx + 6 - arm_swing;
+            draw_arm(img, ra_x, arm_top, true);
         }
     }
 
-    // --- Head (spherical with black outline, 4-tone shading) ---
-    let head_r = 7;
+    // === HEAD (smooth gradient sphere with AA outline) ===
+    let head_r = 7i32;
 
-    // Black outline
-    fill_circle(img, cx, head_cy, head_r + 1, black);
+    // Anti-aliased black outline
+    aa_circle_outline(img, cx, head_cy, head_r + 1, 1.4);
 
-    // 4-tone sphere shading on head
-    shade_sphere(img, cx, head_cy, head_r,
-        head_highlight, head_light, head_shadow, head_deep);
+    // Smooth 5-stop gradient sphere
+    smooth_sphere(img, cx, head_cy, head_r, &head_stops);
 
-    // Specular highlight: small 2x2 bright spot at upper-left
+    // 3/4 perspective crown highlight (flattened ellipse near top)
+    for dx in -3i32..=3 {
+        let ex = dx as f32 / 3.0;
+        if ex * ex <= 1.0 {
+            blend_pixel(img, cx + dx, head_cy - 5, rgba(255, 255, 255, 60));
+        }
+    }
+    for dx in -2i32..=2 {
+        blend_pixel(img, cx + dx, head_cy - 6, rgba(255, 255, 255, 35));
+    }
+
+    // Specular highlight (2x2 bright spot upper-left)
     set_pixel(img, cx - 3, head_cy - 4, rgb(255, 255, 255));
     set_pixel(img, cx - 2, head_cy - 4, rgb(255, 255, 255));
     set_pixel(img, cx - 3, head_cy - 3, rgb(255, 255, 255));
-    set_pixel(img, cx - 2, head_cy - 3, rgb(252, 252, 255));
+    blend_pixel(img, cx - 2, head_cy - 3, rgba(255, 255, 255, 200));
+    // Soft glow around specular
+    blend_pixel(img, cx - 4, head_cy - 4, rgba(255, 255, 255, 80));
+    blend_pixel(img, cx - 1, head_cy - 4, rgba(255, 255, 255, 80));
+    blend_pixel(img, cx - 3, head_cy - 5, rgba(255, 255, 255, 60));
+    blend_pixel(img, cx - 2, head_cy - 5, rgba(255, 255, 255, 60));
 
-    // --- Antenna ---
-    let ant_top = oy + 1 + body_bob;
-    // Antenna stem (3px tall line)
-    set_pixel(img, cx, ant_top + 2, black);
-    set_pixel(img, cx, ant_top + 3, rgb(80, 80, 85));
-    set_pixel(img, cx, ant_top + 4, rgb(80, 80, 85));
-    // Colored ball on tip (2px circle with outline)
-    fill_circle(img, cx, ant_top + 1, 2, black);
-    set_pixel(img, cx - 1, ant_top, accent_light);
-    set_pixel(img, cx, ant_top, accent);
-    set_pixel(img, cx + 1, ant_top, accent_dark);
-    set_pixel(img, cx - 1, ant_top + 1, accent);
-    set_pixel(img, cx, ant_top + 1, accent);
-    set_pixel(img, cx + 1, ant_top + 1, accent_dark);
+    // Cheek blush (warm pink spots on lower face)
+    if dir == 0 || dir == 2 || dir == 3 {
+        let blush_alpha = 45u8;
+        if dir == 0 {
+            // Both cheeks
+            blend_pixel(img, cx - 4, head_cy + 2, rgba(230, 140, 130, blush_alpha));
+            blend_pixel(img, cx - 3, head_cy + 2, rgba(230, 140, 130, blush_alpha));
+            blend_pixel(img, cx + 3, head_cy + 2, rgba(230, 140, 130, blush_alpha));
+            blend_pixel(img, cx + 4, head_cy + 2, rgba(230, 140, 130, blush_alpha));
+        } else if dir == 2 {
+            blend_pixel(img, cx - 4, head_cy + 2, rgba(230, 140, 130, blush_alpha));
+            blend_pixel(img, cx - 3, head_cy + 2, rgba(230, 140, 130, blush_alpha));
+        } else {
+            blend_pixel(img, cx + 3, head_cy + 2, rgba(230, 140, 130, blush_alpha));
+            blend_pixel(img, cx + 4, head_cy + 2, rgba(230, 140, 130, blush_alpha));
+        }
+    }
 
-    // --- Face details based on direction ---
+    // === ANTENNA (1px stem with sphere-shaded tip, kept in-bounds) ===
+    // Tip at oy+1, stem bridges down to top of head
+    let tip_cy = oy + 2 + body_bob;
+    let ant_base = head_cy - head_r; // top of head sphere
+    // Stem (1px wide, from just below tip down to head top)
+    for sy in (tip_cy + 2)..ant_base {
+        let t = (sy - tip_cy) as f32 / (ant_base - tip_cy).max(1) as f32;
+        let gray = (60.0 + t * 25.0) as u8;
+        set_pixel(img, cx, sy, rgb(gray, gray, gray + 5));
+    }
+    // Semi-transparent AA on stem sides
+    blend_pixel(img, cx - 1, tip_cy + 2, rgba(0, 0, 0, 40));
+    blend_pixel(img, cx + 1, tip_cy + 2, rgba(0, 0, 0, 40));
+
+    // Colored tip ball (radius 1 to stay in bounds, with mini shading)
+    let tip_stops = [accent_light, accent_light, accent, accent_dark, darken_color(accent_dark, 20)];
+    // Outline the tip
+    aa_circle_outline(img, cx, tip_cy, 2, 1.0);
+    // Fill with mini gradient
+    smooth_sphere(img, cx, tip_cy, 1, &tip_stops);
+
+    // === FACE DETAILS (direction-dependent) ===
     match dir {
         0 => {
-            // DOWN (front face) — both eyes visible, mouth
-            // Eyes: 2x2 black dots
+            // DOWN (front face): both eyes, mouth
             let eye_y = head_cy - 1;
-            // Left eye
-            set_pixel(img, cx - 3, eye_y, rgb(0, 0, 0));
-            set_pixel(img, cx - 2, eye_y, rgb(0, 0, 0));
-            set_pixel(img, cx - 3, eye_y + 1, rgb(0, 0, 0));
-            set_pixel(img, cx - 2, eye_y + 1, rgb(0, 0, 0));
-            // Right eye
-            set_pixel(img, cx + 2, eye_y, rgb(0, 0, 0));
-            set_pixel(img, cx + 3, eye_y, rgb(0, 0, 0));
-            set_pixel(img, cx + 2, eye_y + 1, rgb(0, 0, 0));
-            set_pixel(img, cx + 3, eye_y + 1, rgb(0, 0, 0));
-            // Eye highlights (small white dot in each eye)
-            set_pixel(img, cx - 3, eye_y, rgb(255, 255, 255));
-            set_pixel(img, cx + 2, eye_y, rgb(255, 255, 255));
-            // Mouth
-            set_pixel(img, cx - 1, head_cy + 3, rgb(180, 90, 70));
-            set_pixel(img, cx, head_cy + 3, rgb(180, 90, 70));
-            set_pixel(img, cx + 1, head_cy + 3, rgb(180, 90, 70));
+            // Left eye: 3x3 with pupil, sclera, highlight
+            // Sclera (white background)
+            set_pixel(img, cx - 4, eye_y - 1, rgb(255, 255, 255));
+            set_pixel(img, cx - 3, eye_y - 1, rgb(255, 255, 255));
+            set_pixel(img, cx - 2, eye_y - 1, rgb(250, 250, 250));
+            set_pixel(img, cx - 4, eye_y, rgb(255, 255, 255));
+            set_pixel(img, cx - 2, eye_y, rgb(245, 245, 245));
+            set_pixel(img, cx - 4, eye_y + 1, rgb(248, 248, 248));
+            set_pixel(img, cx - 3, eye_y + 1, rgb(245, 245, 245));
+            set_pixel(img, cx - 2, eye_y + 1, rgb(240, 240, 240));
+            // Pupil (center black)
+            set_pixel(img, cx - 3, eye_y, rgb(15, 15, 20));
+            // Highlight (upper-left)
+            set_pixel(img, cx - 4, eye_y - 1, rgb(255, 255, 255));
+
+            // Right eye (mirror)
+            set_pixel(img, cx + 2, eye_y - 1, rgb(250, 250, 250));
+            set_pixel(img, cx + 3, eye_y - 1, rgb(255, 255, 255));
+            set_pixel(img, cx + 4, eye_y - 1, rgb(255, 255, 255));
+            set_pixel(img, cx + 2, eye_y, rgb(245, 245, 245));
+            set_pixel(img, cx + 4, eye_y, rgb(255, 255, 255));
+            set_pixel(img, cx + 2, eye_y + 1, rgb(240, 240, 240));
+            set_pixel(img, cx + 3, eye_y + 1, rgb(245, 245, 245));
+            set_pixel(img, cx + 4, eye_y + 1, rgb(248, 248, 248));
+            // Pupil
+            set_pixel(img, cx + 3, eye_y, rgb(15, 15, 20));
+            // Highlight
+            set_pixel(img, cx + 2, eye_y - 1, rgb(255, 255, 255));
+
+            // Mouth (small warm pink curve)
+            set_pixel(img, cx - 1, head_cy + 3, rgb(195, 105, 85));
+            set_pixel(img, cx, head_cy + 3, rgb(185, 95, 75));
+            set_pixel(img, cx + 1, head_cy + 3, rgb(195, 105, 85));
+            // Slight curve corners (up)
+            blend_pixel(img, cx - 2, head_cy + 2, rgba(195, 105, 85, 100));
+            blend_pixel(img, cx + 2, head_cy + 2, rgba(195, 105, 85, 100));
         }
         1 => {
-            // UP (back) — no eyes, back of head with detail
-            // Colored band on back
-            fill_rect(img, cx - 4, head_cy + 1, 9, 2, accent);
-            fill_rect(img, cx - 4, head_cy + 2, 9, 1, accent_dark);
-            // Hair detail lines on back
-            set_pixel(img, cx - 2, head_cy - 2, head_shadow);
-            set_pixel(img, cx + 1, head_cy - 1, head_shadow);
-            set_pixel(img, cx, head_cy, head_shadow);
+            // UP (back of head): colored band detail, subtle hair lines
+            // Accent band on back
+            for dx in -4i32..=4 {
+                let t = (dx as f32 + 4.0) / 8.0;
+                let c = mix_color(accent_light, accent_dark, t);
+                set_pixel(img, cx + dx, head_cy + 1, c);
+                set_pixel(img, cx + dx, head_cy + 2, darken_color(c, 15));
+            }
+            // Hair detail (subtle shadow lines)
+            blend_pixel(img, cx - 2, head_cy - 3, rgba(0, 0, 0, 20));
+            blend_pixel(img, cx, head_cy - 2, rgba(0, 0, 0, 15));
+            blend_pixel(img, cx + 2, head_cy - 1, rgba(0, 0, 0, 20));
+            blend_pixel(img, cx - 1, head_cy, rgba(0, 0, 0, 15));
+            blend_pixel(img, cx + 1, head_cy + 1, rgba(0, 0, 0, 15));
         }
         2 => {
-            // LEFT — left profile, one eye visible
+            // LEFT profile: one eye on left side
             let eye_y = head_cy - 1;
-            set_pixel(img, cx - 4, eye_y, rgb(0, 0, 0));
-            set_pixel(img, cx - 3, eye_y, rgb(0, 0, 0));
-            set_pixel(img, cx - 4, eye_y + 1, rgb(0, 0, 0));
-            set_pixel(img, cx - 3, eye_y + 1, rgb(0, 0, 0));
-            // Eye highlight
-            set_pixel(img, cx - 4, eye_y, rgb(255, 255, 255));
+            // Sclera
+            set_pixel(img, cx - 5, eye_y - 1, rgb(255, 255, 255));
+            set_pixel(img, cx - 4, eye_y - 1, rgb(255, 255, 255));
+            set_pixel(img, cx - 3, eye_y - 1, rgb(250, 250, 250));
+            set_pixel(img, cx - 5, eye_y, rgb(255, 255, 255));
+            set_pixel(img, cx - 3, eye_y, rgb(245, 245, 245));
+            set_pixel(img, cx - 5, eye_y + 1, rgb(248, 248, 248));
+            set_pixel(img, cx - 4, eye_y + 1, rgb(245, 245, 245));
+            set_pixel(img, cx - 3, eye_y + 1, rgb(240, 240, 240));
+            // Pupil (looking left)
+            set_pixel(img, cx - 5, eye_y, rgb(15, 15, 20));
+            // Highlight
+            set_pixel(img, cx - 5, eye_y - 1, rgb(255, 255, 255));
             // Mouth
-            set_pixel(img, cx - 5, head_cy + 3, rgb(180, 90, 70));
-            set_pixel(img, cx - 4, head_cy + 3, rgb(180, 90, 70));
+            set_pixel(img, cx - 5, head_cy + 3, rgb(195, 105, 85));
+            set_pixel(img, cx - 4, head_cy + 3, rgb(185, 95, 75));
+            blend_pixel(img, cx - 6, head_cy + 2, rgba(195, 105, 85, 100));
         }
         _ => {
-            // RIGHT — right profile, one eye visible
+            // RIGHT profile: one eye on right side
             let eye_y = head_cy - 1;
-            set_pixel(img, cx + 3, eye_y, rgb(0, 0, 0));
-            set_pixel(img, cx + 4, eye_y, rgb(0, 0, 0));
-            set_pixel(img, cx + 3, eye_y + 1, rgb(0, 0, 0));
-            set_pixel(img, cx + 4, eye_y + 1, rgb(0, 0, 0));
-            // Eye highlight
-            set_pixel(img, cx + 3, eye_y, rgb(255, 255, 255));
+            // Sclera
+            set_pixel(img, cx + 3, eye_y - 1, rgb(250, 250, 250));
+            set_pixel(img, cx + 4, eye_y - 1, rgb(255, 255, 255));
+            set_pixel(img, cx + 5, eye_y - 1, rgb(255, 255, 255));
+            set_pixel(img, cx + 3, eye_y, rgb(245, 245, 245));
+            set_pixel(img, cx + 5, eye_y, rgb(255, 255, 255));
+            set_pixel(img, cx + 3, eye_y + 1, rgb(240, 240, 240));
+            set_pixel(img, cx + 4, eye_y + 1, rgb(245, 245, 245));
+            set_pixel(img, cx + 5, eye_y + 1, rgb(248, 248, 248));
+            // Pupil (looking right)
+            set_pixel(img, cx + 5, eye_y, rgb(15, 15, 20));
+            // Highlight
+            set_pixel(img, cx + 5, eye_y - 1, rgb(255, 255, 255));
             // Mouth
-            set_pixel(img, cx + 4, head_cy + 3, rgb(180, 90, 70));
-            set_pixel(img, cx + 5, head_cy + 3, rgb(180, 90, 70));
+            set_pixel(img, cx + 4, head_cy + 3, rgb(185, 95, 75));
+            set_pixel(img, cx + 5, head_cy + 3, rgb(195, 105, 85));
+            blend_pixel(img, cx + 6, head_cy + 2, rgba(195, 105, 85, 100));
         }
     }
 }

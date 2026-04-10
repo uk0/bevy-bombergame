@@ -23,13 +23,13 @@ pub const USE_PERSPECTIVE: bool = true;
 
 // --- Perspective mode constants ---
 /// Camera height above the game plane (Z position).
-pub const CAMERA_HEIGHT: f32 = 550.0;
+pub const CAMERA_HEIGHT: f32 = 420.0;
 /// Camera offset south of the player (negative = behind/south).
-pub const CAMERA_Y_OFFSET: f32 = -180.0;
+pub const CAMERA_Y_OFFSET: f32 = -260.0;
 /// Camera look-ahead distance north of the player.
-pub const CAMERA_LOOK_AHEAD: f32 = 80.0;
-/// Perspective field of view in radians (~40°).
-pub const CAMERA_FOV: f32 = 0.7;
+pub const CAMERA_LOOK_AHEAD: f32 = 120.0;
+/// Perspective field of view in radians (~48°).
+pub const CAMERA_FOV: f32 = 0.85;
 
 // --- Orthographic fallback constants ---
 /// Y-axis compression for orthographic fallback.

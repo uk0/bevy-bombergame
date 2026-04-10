@@ -45,7 +45,7 @@ pub fn load_sprites(
 ) {
     let tileset = asset_server.load("sprites/tileset.png");
     let tileset_layout = layouts.add(TextureAtlasLayout::from_grid(
-        UVec2::new(32, 32), 3, 1, None, None,
+        UVec2::new(32, 48), 3, 1, None, None,  // 2.5D: tiles are 32x48 (32 top + 16 front face)
     ));
 
     let players = asset_server.load("sprites/players.png");

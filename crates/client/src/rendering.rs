@@ -18,6 +18,16 @@ use crate::assets::SpriteAssets;
 use crate::components::*;
 
 // ===========================================================================
+// 2.5D Y-sort Z calculation
+// ===========================================================================
+
+/// Calculate z-order for 2.5D 3/4 top-down perspective.
+/// Objects closer to the camera (lower Y / south) render in front (higher Z).
+fn y_sort_z(base_layer: f32, world_y: f32, map_height: f32) -> f32 {
+    base_layer + (map_height - world_y / TILE_SIZE) * 0.01
+}
+
+// ===========================================================================
 // Movement lerp
 // ===========================================================================
 
@@ -118,7 +128,8 @@ pub fn chunked_tile_renderer(
                 Transform::from_translation(world_pos.extend(0.0)),
             ));
 
-            // For walls and bricks, add shadow + overlay on top of the ground
+            // For walls and bricks, add overlay on top of the ground with Y-sorted z.
+            // 2.5D: the 32x48 tileset already has built-in front face depth — no shadow needed.
             if tile == TileKind::Wall || tile == TileKind::Brick {
                 let overlay_idx = match tile {
                     TileKind::Wall => 1,
@@ -126,29 +137,9 @@ pub fn chunked_tile_renderer(
                     _ => unreachable!(),
                 };
 
-                // Shadow sprite at z=0.5 (offset 2px right, 2px down)
-                commands.spawn((
-                    MapTile,
-                    TileShadow,
-                    TilePos { x, y },
-                    Sprite {
-                        image: sprites.tileset.clone(),
-                        texture_atlas: Some(TextureAtlas {
-                            layout: sprites.tileset_layout.clone(),
-                            index: overlay_idx,
-                        }),
-                        color: Color::srgba(0.0, 0.0, 0.0, 0.3),
-                        anchor: Anchor::BottomLeft,
-                        ..default()
-                    },
-                    Transform::from_translation(Vec3::new(
-                        world_pos.x + 2.0,
-                        world_pos.y - 2.0,
-                        0.5,
-                    )),
-                ));
-
-                // Overlay sprite at z=1.0
+                // Overlay sprite with Y-sorted z for proper 2.5D occlusion.
+                // Southern walls (lower Y) get higher z → render in front of northern walls.
+                let overlay_z = y_sort_z(1.0, world_pos.y, map.0.height as f32);
                 commands.spawn((
                     MapTile,
                     TileOverlay,
@@ -162,12 +153,29 @@ pub fn chunked_tile_renderer(
                         anchor: Anchor::BottomLeft,
                         ..default()
                     },
-                    Transform::from_translation(world_pos.extend(1.0)),
+                    Transform::from_translation(world_pos.extend(overlay_z)),
                 ));
             }
 
             spawned.0.insert((x, y));
         }
+    }
+}
+
+// ===========================================================================
+// Y-sort system — update z for moving entities each frame
+// ===========================================================================
+
+/// Updates z-order for all entities with `YSorted` marker based on their Y position.
+/// This creates proper 2.5D occlusion: entities further south (lower Y) render in front.
+pub fn y_sort_system(
+    map: Option<Res<MapResource>>,
+    mut query: Query<(&mut Transform, &YSorted)>,
+) {
+    let Some(map) = map else { return };
+    let map_height = map.0.height as f32;
+    for (mut tf, ysorted) in &mut query {
+        tf.translation.z = y_sort_z(ysorted.base_layer, tf.translation.y, map_height);
     }
 }
 

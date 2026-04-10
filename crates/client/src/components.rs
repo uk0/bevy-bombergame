@@ -58,8 +58,12 @@ pub struct AiBot {
 #[derive(Component)]
 pub struct TileOverlay;
 
+/// Marker for entities that participate in Y-based Z sorting (2.5D perspective).
+/// Lower Y (closer to camera / south) → higher Z → renders in front.
 #[derive(Component)]
-pub struct TileShadow;
+pub struct YSorted {
+    pub base_layer: f32,
+}
 
 #[derive(Component)]
 pub struct BrTileOverlay;

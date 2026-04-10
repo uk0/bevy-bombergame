@@ -119,6 +119,7 @@ pub fn ai_bot_system(
                     BombSprite,
                     Bomb::new(player.id, range, remote),
                     GridPosition::new(my_x, my_y),
+                    YSorted { base_layer: 1.0 },
                     Sprite {
                         image: sprites.bomb.clone(),
                         texture_atlas: Some(TextureAtlas {

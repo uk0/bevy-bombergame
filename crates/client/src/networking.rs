@@ -79,7 +79,6 @@ pub fn receive_brick_destroy_msg(
     mut commands: Commands,
     mut map: Option<ResMut<MapResource>>,
     overlays: Query<(Entity, &TilePos), With<TileOverlay>>,
-    shadows: Query<(Entity, &TilePos), With<TileShadow>>,
 ) {
     for event in events.read() {
         let msg = &event.message;
@@ -88,14 +87,9 @@ pub fn receive_brick_destroy_msg(
         if let Some(ref mut map) = map {
             map.0.set(msg.x, msg.y, TileKind::Empty);
         }
-        // Despawn overlay and shadow entities at this position.
+        // Despawn overlay at this position.
         // The ground tile underneath remains as-is (already shows ground sprite).
         for (entity, tp) in &overlays {
-            if tp.x == msg.x && tp.y == msg.y {
-                commands.entity(entity).despawn();
-            }
-        }
-        for (entity, tp) in &shadows {
             if tp.x == msg.x && tp.y == msg.y {
                 commands.entity(entity).despawn();
             }
@@ -152,7 +146,7 @@ pub fn receive_explosion_msg(
                     anchor: Anchor::BottomLeft,
                     ..default()
                 },
-                Transform::from_translation(pos.to_world().extend(4.0)),
+                Transform::from_translation(pos.to_world().extend(50.0)),
                 SpriteAnimation {
                     first_frame: 0,
                     frame_count: 5,
@@ -273,6 +267,7 @@ pub fn receive_powerup_spawn_msg(
                 PowerupSprite,
                 Powerup { kind: msg.kind },
                 GridPosition::new(msg.x, msg.y),
+                YSorted { base_layer: 0.8 },
                 Sprite {
                     image: sprites.powerups.clone(),
                     texture_atlas: Some(TextureAtlas {
@@ -410,6 +405,7 @@ pub fn receive_bomb_placed_msg(
                 BombSprite,
                 Bomb::new(PlayerId(msg.owner_color_idx as u32), 1, false),
                 GridPosition::new(msg.x, msg.y),
+                YSorted { base_layer: 1.0 },
                 Sprite {
                     image: sprites.bomb.clone(),
                     texture_atlas: Some(TextureAtlas {
@@ -455,6 +451,7 @@ pub fn handle_predicted_spawn(
         // Add InputMarker so lightyear knows to buffer/send inputs for this entity
         commands.entity(entity).insert((
             lightyear::inputs::native::InputMarker::<PlayerInput>::default(),
+            YSorted { base_layer: 1.0 },
             Sprite {
                 image: sprites.players.clone(),
                 texture_atlas: Some(TextureAtlas {
@@ -513,6 +510,7 @@ pub fn handle_interpolated_spawn(
         let sprite_idx = color_row * 12 + 1;
 
         commands.entity(entity).insert((
+            YSorted { base_layer: 1.0 },
             Sprite {
                 image: sprites.players.clone(),
                 texture_atlas: Some(TextureAtlas {

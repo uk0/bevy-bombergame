@@ -124,6 +124,7 @@ fn setup_singleplayer(commands: &mut Commands, sprites: Option<&SpriteAssets>) {
             Velocity::default(),
             Health::default(),
             MovementState { target: world_pos, moving: false },
+            YSorted { base_layer: 1.0 },
             Sprite {
                 image: sprites.players.clone(),
                 texture_atlas: Some(TextureAtlas {
@@ -188,7 +189,6 @@ pub fn bomb_tick_system(
     mut bombs: Query<(Entity, &mut Bomb, &GridPosition), With<BombSprite>>,
     mut player_stats: Query<(&Player, &mut PlayerStats)>,
     overlay_tiles: Query<(Entity, &TilePos), With<TileOverlay>>,
-    shadow_tiles: Query<(Entity, &TilePos), With<TileShadow>>,
     sprites: Option<Res<SpriteAssets>>,
     sfx: Option<Res<SfxAssets>>,
 ) {
@@ -254,14 +254,9 @@ pub fn bomb_tick_system(
                     }
                 }
 
-                // Despawn overlay and shadow at this brick position
+                // Despawn overlay at this brick position
                 // (ground tile underneath already shows ground sprite)
                 for (entity, tp) in &overlay_tiles {
-                    if tp.x == tile.x && tp.y == tile.y {
-                        commands.entity(entity).despawn();
-                    }
-                }
-                for (entity, tp) in &shadow_tiles {
                     if tp.x == tile.x && tp.y == tile.y {
                         commands.entity(entity).despawn();
                     }
@@ -274,6 +269,7 @@ pub fn bomb_tick_system(
                         PowerupSprite,
                         Powerup { kind },
                         GridPosition::new(tile.x, tile.y),
+                        YSorted { base_layer: 0.8 },
                         Sprite {
                             image: sprites.powerups.clone(),
                             texture_atlas: Some(TextureAtlas {
@@ -288,7 +284,7 @@ pub fn bomb_tick_system(
                 }
             }
 
-            // Spawn explosion visual
+            // Spawn explosion visual (z=50 — always on top, no Y-sorting)
             commands.spawn((
                 ExplosionSprite,
                 Explosion::new(owner),
@@ -302,7 +298,7 @@ pub fn bomb_tick_system(
                     anchor: Anchor::BottomLeft,
                     ..default()
                 },
-                Transform::from_translation(tile.to_world().extend(4.0)),
+                Transform::from_translation(tile.to_world().extend(50.0)),
                 SpriteAnimation {
                     first_frame: 0,
                     frame_count: 5,

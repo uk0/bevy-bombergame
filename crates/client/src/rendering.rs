@@ -21,18 +21,24 @@ use crate::components::*;
 // 2.5D Y-sort Z calculation
 // ===========================================================================
 
-/// Z-order layer constants — ALL values < 0.01 to avoid perspective offset.
-/// With camera at Z=420, max offset at z=0.008 is 420/419.992 = 0.002% (invisible).
+/// Z-order layer constants.
+/// Walls and entities share the SAME base so Y-sorting handles occlusion:
+/// - Player north of wall → wall renders in front (correct 2.5D)
+/// - Player south of wall → player renders in front (correct 2.5D)
 pub const Z_GROUND: f32 = 0.0;
-pub const Z_WALL_BASE: f32 = 0.001;
-pub const Z_ENTITY_BASE: f32 = 0.003;
-pub const Z_EXPLOSION: f32 = 0.006;
+/// Walls and entities on same Y-sort layer — occlusion by Y position.
+pub const Z_SORTABLE: f32 = 0.001;
+/// Explosions always on top of everything.
+pub const Z_EXPLOSION: f32 = 0.005;
 
-/// Calculate z-order for 2.5D 3/4 top-down perspective.
-/// Objects closer to the camera (lower Y / south) render in front (higher Z).
-/// All Z values stay < 0.01 to prevent perspective projection offset.
+// Keep old names as aliases for compatibility
+pub const Z_WALL_BASE: f32 = Z_SORTABLE;
+pub const Z_ENTITY_BASE: f32 = Z_SORTABLE;
+
+/// Calculate z-order for 2.5D. Lower Y (south/closer) = higher Z (in front).
+/// Entities at same Y as walls get a tiny +0.000001 to render in front.
 fn y_sort_z(base_layer: f32, world_y: f32, map_height: f32) -> f32 {
-    base_layer + (map_height - world_y / TILE_SIZE) * 0.000005
+    base_layer + (map_height - world_y / TILE_SIZE) * 0.00001
 }
 
 // ===========================================================================
@@ -186,7 +192,8 @@ pub fn y_sort_system(
     let Some(map) = map else { return };
     let map_height = map.0.height as f32;
     for (mut tf, ysorted) in &mut query {
-        tf.translation.z = y_sort_z(ysorted.base_layer, tf.translation.y, map_height);
+        // Tiny epsilon so entities at same Y as walls render slightly in front
+        tf.translation.z = y_sort_z(ysorted.base_layer, tf.translation.y, map_height) + 0.000002;
     }
 }
 

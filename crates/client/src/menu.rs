@@ -828,8 +828,8 @@ pub fn receive_join_room_response(
     for event in events.read() {
         let msg = &event.message;
         if msg.success {
-            let mode = pending_mode.as_ref().map(|m| m.0).unwrap_or(GameMode::ClassicMultiplayer);
-            next_mode.set(mode);
+            // Use the mode from the server response (authoritative)
+            next_mode.set(msg.mode);
             next_phase.set(GamePhase::Playing);
             // Despawn room list UI
             for e in room_ui.iter() {

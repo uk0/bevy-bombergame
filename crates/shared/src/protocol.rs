@@ -209,6 +209,7 @@ pub struct JoinRoomRequest {
 pub struct JoinRoomResponse {
     pub room_id: u32,
     pub success: bool,
+    pub mode: crate::components::GameMode,
 }
 
 /// Server -> Client: game timer sync (sent every 5 seconds)

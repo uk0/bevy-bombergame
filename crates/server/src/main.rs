@@ -213,50 +213,51 @@ fn setup_map(mut commands: Commands, mode: Res<ActiveGameMode>) {
 // Default rooms + room request handling
 // ---------------------------------------------------------------------------
 
-fn setup_default_rooms(mut commands: Commands, mode: Res<ActiveGameMode>) {
+fn setup_default_rooms(mut commands: Commands, _mode: Res<ActiveGameMode>) {
     let mut rooms = ServerRooms::default();
-    // Create one default room for the active mode
-    let room_id = rooms.next_id;
-    rooms.next_id += 1;
 
-    let (max_players, timer_total, mode_name) = match mode.0 {
-        GameMode::BattleRoyale => (MAX_PLAYERS_BR, BR_TIMER_SECS, "BR Arena"),
-        _ => (MAX_PLAYERS_CLASSIC, CLASSIC_TIMER_SECS, "Classic Room"),
-    };
+    // Create default rooms for BOTH modes so clients can choose either
+    for &(game_mode, max_players, timer_total, mode_name) in &[
+        (GameMode::ClassicMultiplayer, MAX_PLAYERS_CLASSIC, CLASSIC_TIMER_SECS, "Classic Room"),
+        (GameMode::BattleRoyale, MAX_PLAYERS_BR, BR_TIMER_SECS, "BR Arena"),
+    ] {
+        let room_id = rooms.next_id;
+        rooms.next_id += 1;
 
-    let seed: u64 = rand::thread_rng().gen();
-    let mut map = match mode.0 {
-        GameMode::BattleRoyale => GameMap::generate_massive(seed),
-        _ => GameMap::generate_classic_with_seed(seed),
-    };
-    let spawns = map.spawn_positions_with_seed(max_players as usize, seed.wrapping_add(1));
-    for sp in &spawns {
-        map.clear_spawn_area(sp);
+        let seed: u64 = rand::thread_rng().gen();
+        let mut map = match game_mode {
+            GameMode::BattleRoyale => GameMap::generate_massive(seed),
+            _ => GameMap::generate_classic_with_seed(seed),
+        };
+        let spawns = map.spawn_positions_with_seed(max_players as usize, seed.wrapping_add(1));
+        for sp in &spawns {
+            map.clear_spawn_area(sp);
+        }
+
+        rooms.rooms.insert(room_id, ServerRoom {
+            info: RoomInfo {
+                id: room_id,
+                name: mode_name.to_string(),
+                mode: game_mode,
+                player_count: 0,
+                max_players,
+                status: RoomStatus::Waiting,
+            },
+            players: Vec::new(),
+            timer_remaining: timer_total,
+            timer_total,
+            timer_sync_cooldown: 0.0,
+            map_seed: seed,
+            map: Some(map),
+            spawn_points: spawns,
+            alive_count: 0,
+            winner: None,
+            next_color_idx: 0,
+            client_entities: HashMap::new(),
+        });
+        info!("Created default room '{}' (id={}) for {:?}", mode_name, room_id, game_mode);
     }
 
-    rooms.rooms.insert(room_id, ServerRoom {
-        info: RoomInfo {
-            id: room_id,
-            name: mode_name.to_string(),
-            mode: mode.0,
-            player_count: 0,
-            max_players,
-            status: RoomStatus::Waiting,
-        },
-        players: Vec::new(),
-        timer_remaining: timer_total,
-        timer_total,
-        timer_sync_cooldown: 0.0,
-        map_seed: seed,
-        map: Some(map),
-        spawn_points: spawns,
-        alive_count: 0,
-        winner: None,
-        next_color_idx: 0,
-        client_entities: HashMap::new(),
-    });
-
-    info!("Created default room '{}' (id={}) for mode {:?}", mode_name, room_id, mode.0);
     commands.insert_resource(rooms);
 }
 
@@ -338,7 +339,7 @@ fn handle_room_requests(
 
         // Auto-join the creator
         let _ = connection_manager.send_message_to_target::<ReliableChannel, _>(
-            &JoinRoomResponse { room_id, success: true },
+            &JoinRoomResponse { room_id, success: true, mode: msg.mode },
             NetworkTarget::Single(client_id),
         );
         join_player_to_room(&mut server_rooms, &mut game_room, &mut server_map, &mut spawn_points,
@@ -358,8 +359,11 @@ fn handle_room_requests(
             false
         };
 
+        let room_mode = server_rooms.rooms.get(&room_id)
+            .map(|r| r.info.mode)
+            .unwrap_or(GameMode::ClassicMultiplayer);
         let _ = connection_manager.send_message_to_target::<ReliableChannel, _>(
-            &JoinRoomResponse { room_id, success },
+            &JoinRoomResponse { room_id, success, mode: room_mode },
             NetworkTarget::Single(client_id),
         );
 

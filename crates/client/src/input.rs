@@ -148,6 +148,7 @@ pub fn capture_bomb_press(
 pub fn buffer_client_input(
     keys: Res<ButtonInput<KeyCode>>,
     mut pending_bomb: ResMut<PendingBombPress>,
+    arm: Option<Res<SpringArm>>,
     mut input_q: Query<&mut lightyear::inputs::native::ActionState<PlayerInput>, With<Predicted>>,
 ) {
     let bomb = pending_bomb.0;
@@ -155,15 +156,33 @@ pub fn buffer_client_input(
         pending_bomb.0 = false;
     }
 
-    let up = keys.pressed(KeyCode::KeyW);
-    let down = keys.pressed(KeyCode::KeyS);
-    let left = keys.pressed(KeyCode::KeyA);
-    let right = keys.pressed(KeyCode::KeyD);
+    // Raw WASD in camera-relative space
+    let raw_x = if keys.pressed(KeyCode::KeyD) { 1.0f32 }
+                else if keys.pressed(KeyCode::KeyA) { -1.0 }
+                else { 0.0 };
+    let raw_y = if keys.pressed(KeyCode::KeyW) { 1.0f32 }
+                else if keys.pressed(KeyCode::KeyS) { -1.0 }
+                else { 0.0 };
+
+    let any_move = raw_x.abs() > 0.01 || raw_y.abs() > 0.01;
+
+    // Rotate by camera yaw (same logic as SP)
+    let yaw = arm.as_ref().map(|a| a.yaw).unwrap_or(0.0);
+    let cos_y = yaw.cos();
+    let sin_y = yaw.sin();
+    let world_x = raw_x * cos_y - raw_y * sin_y;
+    let world_y = raw_x * sin_y + raw_y * cos_y;
+
+    // Map to MoveDirection booleans (threshold-based)
+    let up = world_y > 0.3;
+    let down = world_y < -0.3;
+    let left = world_x < -0.3;
+    let right = world_x > 0.3;
 
     for mut action_state in &mut input_q {
         if bomb {
             action_state.value = Some(PlayerInput::PlaceBomb);
-        } else if up || down || left || right {
+        } else if any_move {
             action_state.value = Some(PlayerInput::Move(MoveDirection {
                 up, down, left, right,
             }));

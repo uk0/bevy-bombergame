@@ -156,7 +156,7 @@ pub fn buffer_client_input(
         pending_bomb.0 = false;
     }
 
-    // Raw WASD in camera-relative space
+    // Raw WASD
     let raw_x = if keys.pressed(KeyCode::KeyD) { 1.0f32 }
                 else if keys.pressed(KeyCode::KeyA) { -1.0 }
                 else { 0.0 };
@@ -166,18 +166,19 @@ pub fn buffer_client_input(
 
     let any_move = raw_x.abs() > 0.01 || raw_y.abs() > 0.01;
 
-    // Rotate by camera yaw (same logic as SP)
+    // Rotate by camera yaw
     let yaw = arm.as_ref().map(|a| a.yaw).unwrap_or(0.0);
     let cos_y = yaw.cos();
     let sin_y = yaw.sin();
     let world_x = raw_x * cos_y - raw_y * sin_y;
     let world_y = raw_x * sin_y + raw_y * cos_y;
 
-    // Map to MoveDirection booleans (threshold-based)
-    let up = world_y > 0.3;
-    let down = world_y < -0.3;
-    let left = world_x < -0.3;
-    let right = world_x > 0.3;
+    // Map to MoveDirection — directly set booleans from thresholded float
+    // Use lower threshold to not miss diagonal input
+    let up = world_y > 0.1;
+    let down = world_y < -0.1;
+    let left = world_x < -0.1;
+    let right = world_x > 0.1;
 
     for mut action_state in &mut input_q {
         if bomb {

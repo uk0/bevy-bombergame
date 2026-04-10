@@ -447,12 +447,14 @@ fn join_player_to_room(
 
     let chunk = spawn_pos.chunk();
 
+    // Center player on tile (pixel coords: center = x*32+16, y*32+16)
+    // This prevents AABB corners from poking into adjacent wall tiles
     let entity_cmd = commands.spawn((
         replicate,
         NetPlayerId(client_id),
         NetPosition(Vec2::new(
-            spawn_pos.x as f32 * TILE_SIZE,
-            spawn_pos.y as f32 * TILE_SIZE,
+            spawn_pos.x as f32 * TILE_SIZE + TILE_SIZE * 0.5,
+            spawn_pos.y as f32 * TILE_SIZE + TILE_SIZE * 0.5,
         )),
         NetPlayerColor(color),
         NetPlayerAlive(true),
@@ -741,13 +743,14 @@ fn process_inputs(
                         .max(TILE_SIZE)
                         .min((server_map.map.height as f32 - 2.0) * TILE_SIZE);
 
-                    // AABB collision: check full sprite bounds (no margin = no visual overlap)
-                    let margin = 0.5; // tiny epsilon to avoid edge-case float issues
+                    // AABB collision centered on player position (half_size = 12px on each side)
+                    // Player position is TILE CENTER, so check ±half around center
+                    let half = TILE_SIZE * 0.38; // slightly smaller than half tile for comfort
                     let check_points = [
-                        (new_x + margin, new_y + margin),             // bottom-left
-                        (new_x + TILE_SIZE - margin, new_y + margin), // bottom-right
-                        (new_x + margin, new_y + TILE_SIZE - margin), // top-left
-                        (new_x + TILE_SIZE - margin, new_y + TILE_SIZE - margin), // top-right
+                        (new_x - half, new_y - half), // bottom-left
+                        (new_x + half, new_y - half), // bottom-right
+                        (new_x - half, new_y + half), // top-left
+                        (new_x + half, new_y + half), // top-right
                     ];
 
                     let mut blocked = false;
@@ -762,11 +765,8 @@ fn process_inputs(
                         }
                     }
 
-                    // Bomb collision check
-                    let new_gp = GridPosition::from_world(Vec2::new(
-                        new_x + TILE_SIZE * 0.5,
-                        new_y + TILE_SIZE * 0.5,
-                    ));
+                    // Bomb collision check (position is already centered)
+                    let new_gp = GridPosition::from_world(Vec2::new(new_x, new_y));
                     if !blocked && !stats.is_ghost {
                         let on_bomb_now = bombs_q.iter().any(|bp| bp.0.x == gp.x && bp.0.y == gp.y);
                         let bomb_at_target = bombs_q.iter().any(|bp| bp.0.x == new_gp.x && bp.0.y == new_gp.y);
@@ -786,16 +786,16 @@ fn process_inputs(
                         let mut slide_x = net_pos.0.x;
                         let mut slide_y = net_pos.0.y;
 
-                        // Try X only
+                        // Try X only (centered AABB)
                         if dir.left || dir.right {
                             let x_dir = if dir.right { 1.0 } else { -1.0 };
                             let try_x = (net_pos.0.x + x_dir * step)
                                 .max(TILE_SIZE).min((server_map.map.width as f32 - 2.0) * TILE_SIZE);
                             let pts = [
-                                (try_x + margin, net_pos.0.y + margin),
-                                (try_x + TILE_SIZE - margin, net_pos.0.y + margin),
-                                (try_x + margin, net_pos.0.y + TILE_SIZE - margin),
-                                (try_x + TILE_SIZE - margin, net_pos.0.y + TILE_SIZE - margin),
+                                (try_x - half, net_pos.0.y - half),
+                                (try_x + half, net_pos.0.y - half),
+                                (try_x - half, net_pos.0.y + half),
+                                (try_x + half, net_pos.0.y + half),
                             ];
                             let x_ok = stats.is_ghost || pts.iter().all(|&(cx, cy)| {
                                 server_map.map.is_walkable((cx / TILE_SIZE).floor() as u16, (cy / TILE_SIZE).floor() as u16)
@@ -803,16 +803,16 @@ fn process_inputs(
                             if x_ok { slide_x = try_x; }
                         }
 
-                        // Try Y only
+                        // Try Y only (centered AABB)
                         if dir.up || dir.down {
                             let y_dir = if dir.up { 1.0 } else { -1.0 };
                             let try_y = (net_pos.0.y + y_dir * step)
                                 .max(TILE_SIZE).min((server_map.map.height as f32 - 2.0) * TILE_SIZE);
                             let pts = [
-                                (slide_x + margin, try_y + margin),
-                                (slide_x + TILE_SIZE - margin, try_y + margin),
-                                (slide_x + margin, try_y + TILE_SIZE - margin),
-                                (slide_x + TILE_SIZE - margin, try_y + TILE_SIZE - margin),
+                                (slide_x - half, try_y - half),
+                                (slide_x + half, try_y - half),
+                                (slide_x - half, try_y + half),
+                                (slide_x + half, try_y + half),
                             ];
                             let y_ok = stats.is_ghost || pts.iter().all(|&(cx, cy)| {
                                 server_map.map.is_walkable((cx / TILE_SIZE).floor() as u16, (cy / TILE_SIZE).floor() as u16)
@@ -822,10 +822,7 @@ fn process_inputs(
 
                         net_pos.0.x = slide_x;
                         net_pos.0.y = slide_y;
-                        let slid_gp = GridPosition::from_world(Vec2::new(
-                            slide_x + TILE_SIZE * 0.5,
-                            slide_y + TILE_SIZE * 0.5,
-                        ));
+                        let slid_gp = GridPosition::from_world(Vec2::new(slide_x, slide_y));
                         gp.x = slid_gp.x;
                         gp.y = slid_gp.y;
                     }

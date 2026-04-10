@@ -41,7 +41,7 @@ const CLASSIC_TIMER_SECS: f32 = 600.0;
 const BR_TIMER_SECS: f32 = 900.0;
 
 /// Interval (seconds) between timer sync broadcasts to clients.
-const TIMER_SYNC_INTERVAL: f32 = 0.1; // ~10Hz real-time sync
+const TIMER_SYNC_INTERVAL: f32 = 1.0 / 64.0; // 64 tick sync
 
 /// Minimum players required to auto-start a Classic room.
 const CLASSIC_MIN_START: u32 = 2;

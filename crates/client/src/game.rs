@@ -22,8 +22,8 @@ use bombergame_shared::{
 
 use crate::assets::{SfxAssets, SpriteAssets};
 use crate::components::*;
-use crate::hud::spawn_hud;
-use crate::rendering::spawn_minimap;
+use crate::hud::{spawn_hud, spawn_vignette};
+use crate::rendering::{spawn_minimap, spawn_floating_damage};
 
 // ===========================================================================
 // Setup game (SinglePlayer or Multiplayer)
@@ -45,6 +45,8 @@ pub fn setup_game(
     old_scoreboard: Query<Entity, With<ScoreboardUi>>,
     old_bots: Query<Entity, With<AiBot>>,
     old_misc: Query<Entity, Or<(With<BrTileOverlay>, With<KillFeedEntry>, With<DeathPopup>, With<MinimapRoot>, With<MinimapDot>, With<KillFeedRoot>)>>,
+    old_vignette: Query<Entity, With<VignetteOverlay>>,
+    old_floating: Query<Entity, With<FloatingText>>,
 ) {
     // Despawn everything from previous game
     for e in old_menu.iter()
@@ -58,6 +60,8 @@ pub fn setup_game(
         .chain(old_scoreboard.iter())
         .chain(old_bots.iter())
         .chain(old_misc.iter())
+        .chain(old_vignette.iter())
+        .chain(old_floating.iter())
     {
         commands.entity(e).despawn_recursive();
     }
@@ -85,6 +89,11 @@ pub fn setup_game(
             commands.insert_resource(ShrinkingZone::default());
         }
         GameMode::Menu => {}
+    }
+
+    // Spawn atmospheric vignette overlay for all game modes
+    if current_mode != GameMode::Menu {
+        spawn_vignette(&mut commands);
     }
 }
 
@@ -372,7 +381,7 @@ pub fn powerup_pickup_system(
 pub fn player_death_system(
     mode: Res<State<GameMode>>,
     local_id: Option<Res<LocalPlayerId>>,
-    mut players: Query<(&GridPosition, &MovementState, &Transform, &mut Player, &mut Health, &mut PlayerStats)>,
+    mut players: Query<(Entity, &GridPosition, &MovementState, &Transform, &mut Player, &mut Health, &mut PlayerStats)>,
     explosions: Query<(&GridPosition, &Explosion), With<ExplosionSprite>>,
     existing_popup: Query<Entity, With<DeathPopup>>,
     mut commands: Commands,
@@ -382,7 +391,7 @@ pub fn player_death_system(
         return;
     }
 
-    for (pgp, mv, tf, mut player, mut hp, mut stats) in &mut players {
+    for (entity, pgp, mv, tf, mut player, mut hp, mut stats) in &mut players {
         if !player.alive { continue; }
 
         // Check collision using both grid position AND actual pixel position
@@ -409,6 +418,12 @@ pub fn player_death_system(
                     continue;
                 }
                 hp.current = hp.current.saturating_sub(1);
+
+                // ARPG effects: floating damage number + hit flash
+                spawn_floating_damage(&mut commands, tf.translation, "-1");
+                commands.entity(entity).insert(HitFlash {
+                    timer: Timer::from_seconds(0.1, TimerMode::Once),
+                });
                 if hp.current == 0 {
                     player.alive = false;
                     if let Some(ref sfx) = sfx {

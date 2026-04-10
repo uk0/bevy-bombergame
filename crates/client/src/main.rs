@@ -108,6 +108,7 @@ fn main() {
     // Startup
     app.add_systems(Startup, camera::setup_camera);
     app.add_systems(Startup, assets::load_sprites);
+    app.add_systems(Startup, rendering::setup_white_pixel);
 
     // Menu systems
     app.add_systems(OnEnter(GamePhase::Loading), menu::setup_menu);
@@ -135,7 +136,7 @@ fn main() {
             .run_if(in_state(GamePhase::Playing)),
     );
 
-    // Playing systems — rendering, camera, HUD
+    // Playing systems — rendering, camera, HUD, ARPG effects
     app.add_systems(
         Update,
         (
@@ -149,6 +150,12 @@ fn main() {
             rendering::update_player_sprite_direction,
             rendering::update_minimap,
             rendering::screen_shake_system,
+            rendering::health_bar_spawn_system,
+            rendering::health_bar_update_system,
+            rendering::health_bar_death_system,
+            rendering::floating_text_system,
+            rendering::hit_flash_system,
+            rendering::player_name_label_system,
             hud::update_hud,
             hud::scoreboard_toggle,
             hud::kill_feed_fade,

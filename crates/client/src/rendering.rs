@@ -1,11 +1,12 @@
 // ==========================================================================
 // Rendering: chunked tile renderer, sprite animation, movement lerp,
-// tile spawn/despawn, visual effects (big player, minimap),
-// player sprite direction
+// tile spawn/despawn, visual effects (big player, minimap, ARPG effects),
+// player sprite direction, health bars, floating damage, hit flash
 // ==========================================================================
 
 use bevy::prelude::*;
 use bevy::sprite::Anchor;
+use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
 
 use lightyear::prelude::client::*;
 
@@ -475,5 +476,222 @@ pub fn update_minimap(
                 )).set_parent(root_entity);
             }
         }
+    }
+}
+
+// ===========================================================================
+// Create white pixel resource for solid-color sprites
+// ===========================================================================
+
+pub fn setup_white_pixel(
+    mut commands: Commands,
+    mut images: ResMut<Assets<Image>>,
+) {
+    let image = Image::new_fill(
+        Extent3d { width: 1, height: 1, depth_or_array_layers: 1 },
+        TextureDimension::D2,
+        &[255, 255, 255, 255],
+        TextureFormat::Rgba8UnormSrgb,
+        default(),
+    );
+    let handle = images.add(image);
+    commands.insert_resource(WhitePixel(handle));
+}
+
+// ===========================================================================
+// ARPG Health bars — spawn as children of Player entities
+// ===========================================================================
+
+/// Auto-spawn health bar sprites for any Player that doesn't have one yet
+pub fn health_bar_spawn_system(
+    mut commands: Commands,
+    white_pixel: Option<Res<WhitePixel>>,
+    players: Query<(Entity, &Player), Without<HasHealthBar>>,
+) {
+    let Some(wp) = white_pixel else { return };
+
+    for (entity, player) in &players {
+        if !player.alive { continue; }
+
+        // Background bar (dark gray)
+        let bg = commands.spawn((
+            HealthBarBg,
+            Sprite {
+                image: wp.0.clone(),
+                color: Color::srgba(0.15, 0.15, 0.15, 0.8),
+                custom_size: Some(Vec2::new(20.0, 3.0)),
+                anchor: Anchor::BottomLeft,
+                ..default()
+            },
+            Transform::from_translation(Vec3::new(6.0, 40.0, 50.0)),
+        )).id();
+
+        // Foreground bar (colored by HP)
+        let fg = commands.spawn((
+            HealthBarFg,
+            Sprite {
+                image: wp.0.clone(),
+                color: Color::srgb(0.2, 0.9, 0.2),
+                custom_size: Some(Vec2::new(20.0, 3.0)),
+                anchor: Anchor::BottomLeft,
+                ..default()
+            },
+            Transform::from_translation(Vec3::new(6.0, 40.0, 51.0)),
+        )).id();
+
+        commands.entity(entity).insert(HasHealthBar);
+        commands.entity(entity).add_children(&[bg, fg]);
+    }
+}
+
+/// Update health bar color and width based on current HP
+pub fn health_bar_update_system(
+    players: Query<(&Health, &Children), With<HasHealthBar>>,
+    mut fg_sprites: Query<(&mut Sprite, &mut Transform), (With<HealthBarFg>, Without<HealthBarBg>)>,
+) {
+    for (health, children) in &players {
+        for &child in children.iter() {
+            if let Ok((mut sprite, mut tf)) = fg_sprites.get_mut(child) {
+                let ratio = health.current as f32 / health.max as f32;
+                let bar_width = 20.0 * ratio;
+                sprite.custom_size = Some(Vec2::new(bar_width, 3.0));
+
+                // Color based on HP ratio
+                sprite.color = if ratio > 0.66 {
+                    Color::srgb(0.2, 0.9, 0.2) // green
+                } else if ratio > 0.33 {
+                    Color::srgb(0.95, 0.85, 0.15) // yellow
+                } else {
+                    Color::srgb(0.95, 0.2, 0.15) // red
+                };
+
+                // Ensure position stays consistent
+                tf.translation.x = 6.0;
+                tf.translation.y = 40.0;
+            }
+        }
+    }
+}
+
+/// Hide health bars for dead players
+pub fn health_bar_death_system(
+    mut commands: Commands,
+    players: Query<(Entity, &Player, &Children), With<HasHealthBar>>,
+    bg_query: Query<Entity, With<HealthBarBg>>,
+    fg_query: Query<Entity, With<HealthBarFg>>,
+) {
+    for (entity, player, children) in &players {
+        if !player.alive {
+            for &child in children.iter() {
+                if bg_query.get(child).is_ok() || fg_query.get(child).is_ok() {
+                    commands.entity(child).despawn();
+                }
+            }
+            commands.entity(entity).remove::<HasHealthBar>();
+        }
+    }
+}
+
+// ===========================================================================
+// Floating damage text — drifts upward and fades out
+// ===========================================================================
+
+/// Spawn a floating damage number at a world position
+pub fn spawn_floating_damage(
+    commands: &mut Commands,
+    world_pos: Vec3,
+    text: &str,
+) {
+    commands.spawn((
+        FloatingText {
+            timer: Timer::from_seconds(1.0, TimerMode::Once),
+            velocity_y: 60.0,
+        },
+        Text2d::new(text.to_string()),
+        TextFont { font_size: 16.0, ..default() },
+        TextColor(Color::srgb(1.0, 0.2, 0.15)),
+        Transform::from_translation(Vec3::new(
+            world_pos.x + 16.0,
+            world_pos.y + 32.0,
+            100.0,
+        )),
+        Anchor::Center,
+    ));
+}
+
+/// Move floating text upward and fade out, then despawn
+pub fn floating_text_system(
+    time: Res<Time>,
+    mut commands: Commands,
+    mut texts: Query<(Entity, &mut FloatingText, &mut Transform, &mut TextColor)>,
+) {
+    let dt = time.delta_secs();
+    for (entity, mut ft, mut tf, mut color) in &mut texts {
+        ft.timer.tick(time.delta());
+
+        // Drift upward
+        tf.translation.y += ft.velocity_y * dt;
+
+        // Fade out over lifetime
+        let remaining = ft.timer.remaining_secs();
+        let total = ft.timer.duration().as_secs_f32();
+        let alpha = if total > 0.0 { remaining / total } else { 0.0 };
+        let c = color.0.to_srgba();
+        color.0 = Color::srgba(c.red, c.green, c.blue, alpha);
+
+        if ft.timer.finished() {
+            commands.entity(entity).despawn();
+        }
+    }
+}
+
+// ===========================================================================
+// Hit flash — sprite turns bright white briefly
+// ===========================================================================
+
+pub fn hit_flash_system(
+    time: Res<Time>,
+    mut commands: Commands,
+    mut flashed: Query<(Entity, &mut HitFlash, &mut Sprite)>,
+) {
+    for (entity, mut flash, mut sprite) in &mut flashed {
+        flash.timer.tick(time.delta());
+        if flash.timer.finished() {
+            // Reset to normal (no tint)
+            sprite.color = Color::WHITE;
+            commands.entity(entity).remove::<HitFlash>();
+        } else {
+            // HDR bright flash for visibility
+            sprite.color = Color::srgb(10.0, 10.0, 10.0);
+        }
+    }
+}
+
+// ===========================================================================
+// Player name labels (SinglePlayer) — spawn as children
+// ===========================================================================
+
+/// Auto-spawn "P1", "P2" name labels above players in singleplayer
+pub fn player_name_label_system(
+    mut commands: Commands,
+    mode: Res<State<GameMode>>,
+    players: Query<(Entity, &Player), Without<HasNameLabel>>,
+) {
+    // Only for singleplayer — MP handles labels in networking.rs
+    if *mode.get() != GameMode::SinglePlayer { return; }
+
+    for (entity, player) in &players {
+        let label_text = format!("P{}", player.id.0 + 1);
+        commands.entity(entity).insert(HasNameLabel);
+        commands.entity(entity).with_children(|parent| {
+            parent.spawn((
+                NicknameLabel,
+                Text2d::new(label_text),
+                TextFont { font_size: 12.0, ..default() },
+                TextColor(Color::WHITE),
+                Transform::from_translation(Vec3::new(16.0, 46.0, 52.0)),
+                Anchor::Center,
+            ));
+        });
     }
 }

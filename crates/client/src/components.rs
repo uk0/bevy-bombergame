@@ -12,7 +12,7 @@ use bombergame_shared::map::GameMap;
 // ---------------------------------------------------------------------------
 
 pub const ANIM_FPS: f32 = 8.0;
-pub const CAMERA_LERP_SPEED: f32 = 5.0;
+pub const CAMERA_LERP_SPEED: f32 = 3.5;
 pub const MOVEMENT_LERP_SPEED: f32 = 12.0;
 pub const GAME_START_DELAY: f32 = 2.0;
 pub const BR_CAMERA_SCALE: f32 = 1.2;
@@ -129,6 +129,39 @@ impl Default for KnifeAttack {
     }
 }
 
+/// Health bar background (dark gray)
+#[derive(Component)]
+pub struct HealthBarBg;
+
+/// Health bar foreground (colored by HP)
+#[derive(Component)]
+pub struct HealthBarFg;
+
+/// Marks a player entity as having a health bar already spawned
+#[derive(Component)]
+pub struct HasHealthBar;
+
+/// Floating damage text that drifts upward and fades
+#[derive(Component)]
+pub struct FloatingText {
+    pub timer: Timer,
+    pub velocity_y: f32,
+}
+
+/// Hit flash effect — sprite turns bright white briefly
+#[derive(Component)]
+pub struct HitFlash {
+    pub timer: Timer,
+}
+
+/// Vignette overlay for atmospheric ARPG edge darkening
+#[derive(Component)]
+pub struct VignetteOverlay;
+
+/// Marks a player entity as having a name label already spawned
+#[derive(Component)]
+pub struct HasNameLabel;
+
 /// Minimap root UI node
 #[derive(Component)]
 pub struct MinimapRoot;
@@ -140,6 +173,10 @@ pub struct MinimapDot;
 // ---------------------------------------------------------------------------
 // Resources
 // ---------------------------------------------------------------------------
+
+/// 1x1 white pixel image handle for solid-color sprites (health bars, etc.)
+#[derive(Resource)]
+pub struct WhitePixel(pub Handle<Image>);
 
 /// Stores the local netcode client ID for game-over winner comparison.
 #[derive(Resource)]

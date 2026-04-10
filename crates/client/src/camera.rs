@@ -32,8 +32,8 @@ impl Default for SpringArm {
     fn default() -> Self {
         Self {
             y_ratio: 0.72,
-            zoom_tiles: 20.0,
-            look_ahead: 5.0,
+            zoom_tiles: 15.0,
+            look_ahead: 3.0,
         }
     }
 }

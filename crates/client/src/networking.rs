@@ -132,10 +132,14 @@ pub fn receive_explosion_msg(
         }
 
         if let Some(ref sprites) = sprites {
-            let pos = GridPosition::new(msg.x, msg.y);
+            let exp_pos = Vec3::new(
+                msg.x as f32 * TILE_SIZE + TILE_SIZE * 0.5,
+                msg.y as f32 * TILE_SIZE + TILE_SIZE * 0.5,
+                50.0,
+            );
             commands.spawn((
                 ExplosionSprite,
-                Explosion::new(PlayerId(0)), // server doesn't tell us owner in msg
+                Explosion::new(PlayerId(0)),
                 GridPosition::new(msg.x, msg.y),
                 Sprite {
                     image: sprites.explosion.clone(),
@@ -143,10 +147,14 @@ pub fn receive_explosion_msg(
                         layout: sprites.explosion_layout.clone(),
                         index: 0,
                     }),
-                    anchor: Anchor::BottomLeft,
+                    anchor: Anchor::Center,
                     ..default()
                 },
-                Transform::from_translation(pos.to_world().extend(50.0)),
+                Transform {
+                    translation: exp_pos,
+                    scale: Vec3::new(1.1, 0.75, 1.0),
+                    ..default()
+                },
                 SpriteAnimation {
                     first_frame: 0,
                     frame_count: 5,

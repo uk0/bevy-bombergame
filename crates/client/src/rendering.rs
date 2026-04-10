@@ -205,6 +205,36 @@ pub fn depth_scale_system(
 }
 
 // ===========================================================================
+// Screen shake — applies a small random offset to the camera each frame
+// while the shake timer is active. Triggered by explosions.
+// ===========================================================================
+
+pub fn screen_shake_system(
+    time: Res<Time>,
+    mut shake: ResMut<ScreenShake>,
+    mut camera: Query<&mut Transform, With<Camera2d>>,
+) {
+    if shake.timer <= 0.0 {
+        return;
+    }
+    shake.timer -= time.delta_secs();
+    let Ok(mut cam_tf) = camera.get_single_mut() else { return };
+    if shake.timer <= 0.0 {
+        // Shake ended — camera follow system will snap back next frame
+        shake.intensity = 0.0;
+        return;
+    }
+    // Decaying intensity
+    let t = shake.timer.max(0.0);
+    let strength = shake.intensity * (t / 0.3).min(1.0);
+    let seed = (time.elapsed_secs() * 1000.0) as u32;
+    let ox = ((seed.wrapping_mul(374761393) >> 16) % 200) as f32 / 100.0 - 1.0;
+    let oy = ((seed.wrapping_mul(668265263) >> 16) % 200) as f32 / 100.0 - 1.0;
+    cam_tf.translation.x += ox * strength;
+    cam_tf.translation.y += oy * strength;
+}
+
+// ===========================================================================
 // Sprite animation
 // ===========================================================================
 

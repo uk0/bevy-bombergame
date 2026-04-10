@@ -191,6 +191,7 @@ pub fn bomb_tick_system(
     overlay_tiles: Query<(Entity, &TilePos), With<TileOverlay>>,
     sprites: Option<Res<SpriteAssets>>,
     sfx: Option<Res<SfxAssets>>,
+    mut shake: Option<ResMut<ScreenShake>>,
 ) {
     if *mode.get() != GameMode::SinglePlayer {
         return;
@@ -228,9 +229,13 @@ pub fn bomb_tick_system(
 
         commands.entity(entity).despawn_recursive();
 
-        // Play explosion sound
+        // Play explosion sound + screen shake
         if let Some(ref sfx) = sfx {
             commands.spawn(AudioPlayer::new(sfx.explosion.clone()));
+        }
+        if let Some(mut shake) = shake.as_mut() {
+            shake.timer = 0.25;
+            shake.intensity = 3.5;
         }
 
         let tiles = explosion_tiles(origin, range, pierce, |x, y| {
@@ -284,7 +289,13 @@ pub fn bomb_tick_system(
                 }
             }
 
-            // Spawn explosion visual (z=50 — always on top, no Y-sorting)
+            // Spawn explosion visual (z=50 — always on top)
+            // Centered anchor + slight Y squash for perspective-correct ground explosion
+            let exp_pos = Vec3::new(
+                tile.x as f32 * TILE_SIZE + TILE_SIZE * 0.5,
+                tile.y as f32 * TILE_SIZE + TILE_SIZE * 0.5,
+                50.0,
+            );
             commands.spawn((
                 ExplosionSprite,
                 Explosion::new(owner),
@@ -295,10 +306,15 @@ pub fn bomb_tick_system(
                         layout: sprites.explosion_layout.clone(),
                         index: 0,
                     }),
-                    anchor: Anchor::BottomLeft,
+                    anchor: Anchor::Center,
                     ..default()
                 },
-                Transform::from_translation(tile.to_world().extend(50.0)),
+                Transform {
+                    translation: exp_pos,
+                    // Y squash to match 3/4 perspective tilt
+                    scale: Vec3::new(1.1, 0.75, 1.0),
+                    ..default()
+                },
                 SpriteAnimation {
                     first_frame: 0,
                     frame_count: 5,

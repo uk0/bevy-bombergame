@@ -1041,96 +1041,119 @@ fn generate_explosion(out: &Path) {
     println!("  explosion.png (5 frames)");
 }
 
+/// Explosion frame with 3/4 perspective: horizontal arms full width,
+/// vertical arms compressed to ~60% to match the tilted camera view.
+/// Ground-hugging elliptical glow, debris particles, and smoke wisps.
 fn draw_explosion_frame(img: &mut RgbaImage, ox: i32, oy: i32, frame: u32) {
     let cx = ox + 16;
     let cy = oy + 16;
 
-    // Frame parameters: (cross_len, cross_width, core_r, alpha_mult)
-    let (arm_len, arm_w, core_r, alpha_mult): (i32, i32, i32, f32) = match frame {
-        0 => (4, 4, 4, 1.0),
-        1 => (8, 5, 5, 1.0),
-        2 => (12, 6, 6, 0.95),
-        3 => (14, 5, 5, 0.65),
-        _ => (15, 4, 4, 0.35),
-    };
+    // Perspective compression: vertical = 60% of horizontal
+    const V_RATIO: f32 = 0.60;
 
-    let half_w = arm_w / 2;
+    // Frame parameters: (h_arm, h_width, core_rx, core_ry, alpha_mult)
+    let (h_arm, h_w, core_rx, alpha_mult): (i32, i32, i32, f32) = match frame {
+        0 => (5, 5, 4, 1.0),
+        1 => (9, 6, 5, 1.0),
+        2 => (13, 7, 7, 0.95),
+        3 => (14, 6, 6, 0.65),
+        _ => (15, 5, 5, 0.35),
+    };
+    let v_arm = (h_arm as f32 * V_RATIO) as i32;
+    let v_w = (h_w as f32 * 0.8) as i32; // vertical arm is narrower too
+    let core_ry = (core_rx as f32 * V_RATIO) as i32;
+
+    let h_half = h_w / 2;
+    let v_half = v_w / 2;
     let alpha = (255.0 * alpha_mult) as u8;
 
-    // Outer glow colors
-    let outer_red = rgba(200, 50, 0, (200.0 * alpha_mult) as u8);
-    let mid_orange = rgba(255, 140, 20, alpha);
-    let inner_yellow = rgba(255, 230, 80, alpha);
+    // Color layers (outer → inner)
+    let outer_red = rgba(180, 40, 0, (180.0 * alpha_mult) as u8);
+    let mid_orange = rgba(255, 130, 15, alpha);
+    let inner_yellow = rgba(255, 225, 70, alpha);
     let core_white = rgba(255, 255, 220, alpha);
 
-    // Ground glow (elliptical)
-    let glow_a = (50.0 * alpha_mult) as u8;
-    blend_ellipse(img, cx, cy + 2, arm_len + 2, (arm_len / 2) + 1, rgba(255, 80, 0, glow_a));
+    // ── Ground glow: wide ellipse pressed flat on the ground plane ──
+    let glow_a = (65.0 * alpha_mult) as u8;
+    blend_ellipse(img, cx, cy + 3, h_arm + 3, (v_arm / 2) + 2, rgba(255, 60, 0, glow_a / 2));
+    blend_ellipse(img, cx, cy + 2, h_arm + 1, (v_arm / 2) + 1, rgba(255, 100, 0, glow_a));
 
-    // Horizontal arm with gradient (outer -> mid -> inner -> core -> inner -> mid -> outer)
-    for dx in -arm_len..=arm_len {
-        for dy in -half_w..=half_w {
-            let dist_along = dx.abs() as f32 / arm_len.max(1) as f32;
-            let dist_across = dy.abs() as f32 / half_w.max(1) as f32;
-            let dist = dist_along.max(dist_across);
-            let c = if dist > 0.75 {
-                outer_red
-            } else if dist > 0.45 {
-                mid_orange
-            } else if dist > 0.2 {
-                inner_yellow
-            } else {
-                core_white
-            };
+    // ── Horizontal arm (full width, perspective-correct height) ──
+    for dx in -h_arm..=h_arm {
+        for dy in -h_half..=h_half {
+            let da = dx.abs() as f32 / h_arm.max(1) as f32;
+            let dc = dy.abs() as f32 / h_half.max(1) as f32;
+            let dist = da.max(dc);
+            let c = if dist > 0.78 { outer_red }
+                    else if dist > 0.50 { mid_orange }
+                    else if dist > 0.22 { inner_yellow }
+                    else { core_white };
             blend_pixel(img, cx + dx, cy + dy, c);
         }
     }
 
-    // Vertical arm
-    for dy in -arm_len..=arm_len {
-        for dx in -half_w..=half_w {
-            let dist_along = dy.abs() as f32 / arm_len.max(1) as f32;
-            let dist_across = dx.abs() as f32 / half_w.max(1) as f32;
-            let dist = dist_along.max(dist_across);
-            let c = if dist > 0.75 {
-                outer_red
-            } else if dist > 0.45 {
-                mid_orange
-            } else if dist > 0.2 {
-                inner_yellow
-            } else {
-                core_white
-            };
+    // ── Vertical arm (compressed by V_RATIO) ──
+    for dy in -v_arm..=v_arm {
+        for dx in -v_half..=v_half {
+            let da = dy.abs() as f32 / v_arm.max(1) as f32;
+            let dc = dx.abs() as f32 / v_half.max(1) as f32;
+            let dist = da.max(dc);
+            let c = if dist > 0.78 { outer_red }
+                    else if dist > 0.50 { mid_orange }
+                    else if dist > 0.22 { inner_yellow }
+                    else { core_white };
             blend_pixel(img, cx + dx, cy + dy, c);
         }
     }
 
-    // Center core (bright)
-    blend_circle(img, cx, cy, core_r, inner_yellow);
-    blend_circle(img, cx, cy, core_r - 1, core_white);
+    // ── Center core: elliptical to match perspective ──
+    blend_ellipse(img, cx, cy, core_rx + 1, core_ry + 1, mid_orange);
+    blend_ellipse(img, cx, cy, core_rx, core_ry, inner_yellow);
+    blend_ellipse(img, cx, cy, core_rx - 1, core_ry - 1, core_white);
     if frame < 4 {
-        blend_circle(img, cx, cy, core_r / 2, rgba(255, 255, 255, alpha));
+        blend_ellipse(img, cx, cy, core_rx / 2, core_ry / 2, rgba(255, 255, 255, alpha));
     }
 
-    // Spark particles scattered around
+    // ── Rising heat/smoke wisps (small upward streaks above center) ──
+    if frame >= 1 && frame <= 3 {
+        let smoke_a = (90.0 * alpha_mult) as u8;
+        let wisp_h = match frame { 1 => 3, 2 => 5, _ => 4 };
+        for i in 0..3u32 {
+            let wx = cx - 3 + (hash_pixel(i, frame, 777) % 7) as i32;
+            let wy = cy - core_ry - 1;
+            for dy in 0..wisp_h {
+                let fade = smoke_a.saturating_sub((dy as u8) * 20);
+                blend_pixel(img, wx, wy - dy, rgba(200, 180, 140, fade));
+            }
+        }
+    }
+
+    // ── Debris/spark particles ──
     let num_sparks: u32 = match frame {
-        0 => 2,
-        1 => 4,
-        2 => 6,
-        3 => 8,
-        _ => 5,
+        0 => 3,
+        1 => 6,
+        2 => 10,
+        3 => 12,
+        _ => 7,
     };
     for i in 0..num_sparks {
-        let sx = cx + (hash_pixel(i, frame, 111) % (arm_len as u32 * 2 + 4)) as i32 - arm_len - 2;
-        let sy = cy + (hash_pixel(frame, i, 222) % (arm_len as u32 * 2 + 4)) as i32 - arm_len - 2;
-        let spark_a = (180.0 * alpha_mult) as u8;
+        // Horizontal scatter wider than vertical (perspective)
+        let sx = cx + (hash_pixel(i, frame, 111) % (h_arm as u32 * 2 + 6)) as i32 - h_arm - 3;
+        let v_range = (v_arm as u32 * 2 + 4).max(1);
+        let sy = cy + (hash_pixel(frame, i, 222) % v_range) as i32 - v_arm - 2;
+        let spark_a = (200.0 * alpha_mult) as u8;
         let spark_colors = [
             rgba(255, 255, 200, spark_a),
-            rgba(255, 200, 80, spark_a),
-            rgba(255, 140, 40, spark_a),
+            rgba(255, 220, 80, spark_a),
+            rgba(255, 160, 40, spark_a),
+            rgba(220, 100, 20, spark_a),
         ];
-        let sc = spark_colors[(hash_pixel(i, frame, 333) % 3) as usize];
+        let sc = spark_colors[(hash_pixel(i, frame, 333) % 4) as usize];
         blend_pixel(img, sx, sy, sc);
+        // Some sparks are 2px for more presence
+        if hash_pixel(i, frame, 444) % 3 == 0 {
+            blend_pixel(img, sx + 1, sy, sc);
+        }
     }
 }
 

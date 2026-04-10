@@ -103,6 +103,7 @@ fn main() {
     app.add_event::<BrickDestroyedEvent>();
     app.insert_resource(PendingBombPress::default());
     app.insert_resource(LocalClientId(client_id));
+    app.insert_resource(ScreenShake::default());
 
     // Startup
     app.add_systems(Startup, camera::setup_camera);
@@ -147,6 +148,7 @@ fn main() {
             rendering::depth_scale_system,
             rendering::update_player_sprite_direction,
             rendering::update_minimap,
+            rendering::screen_shake_system,
             hud::update_hud,
             hud::scoreboard_toggle,
             hud::kill_feed_fade,

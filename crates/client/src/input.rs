@@ -69,11 +69,11 @@ pub fn player_input(
     let cos_y = yaw.cos();
     let sin_y = yaw.sin();
 
-    // Camera forward = -Z in 3D = +Y in game grid (north)
-    // Camera right = +X in 3D = +X in game grid (east)
-    // After yaw rotation:
-    let world_x = raw_x * cos_y + raw_y * sin_y;
-    let world_y = -raw_x * sin_y + raw_y * cos_y;
+    // Camera forward in game grid: (-sin(yaw), cos(yaw))
+    // Camera right  in game grid: ( cos(yaw), sin(yaw))
+    // Movement = raw_x * right + raw_y * forward
+    let world_x = raw_x * cos_y - raw_y * sin_y;
+    let world_y = raw_x * sin_y + raw_y * cos_y;
 
     // Snap to nearest cardinal direction
     let (dx, dy): (i32, i32) = if world_x.abs() < 0.01 && world_y.abs() < 0.01 {

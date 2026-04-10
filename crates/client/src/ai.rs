@@ -1,9 +1,8 @@
 // ==========================================================================
-// AI bot system (SinglePlayer)
+// AI bot system (SinglePlayer) — 3D version
 // ==========================================================================
 
 use bevy::prelude::*;
-use bevy::sprite::Anchor;
 use rand::Rng;
 
 use bombergame_shared::{
@@ -13,8 +12,9 @@ use bombergame_shared::{
     player::{Player, PlayerStats},
 };
 
-use crate::assets::SpriteAssets;
+use crate::assets::{GameMaterials, GameMeshes};
 use crate::components::*;
+use crate::rendering::grid_to_3d;
 
 // ===========================================================================
 // AI Bot system
@@ -35,7 +35,8 @@ pub fn ai_bot_system(
     all_players: Query<(&GridPosition, &Player), (Without<AiBot>, Without<BombSprite>)>,
     bombs_q: Query<(&GridPosition, &Bomb), (With<BombSprite>, Without<AiBot>, Without<Player>)>,
     mut commands: Commands,
-    sprites: Option<Res<SpriteAssets>>,
+    mats: Option<Res<GameMaterials>>,
+    game_meshes: Option<Res<GameMeshes>>,
 ) {
     if *mode.get() != GameMode::SinglePlayer {
         return;
@@ -52,7 +53,6 @@ pub fn ai_bot_system(
             continue;
         }
 
-        // Only act ~30% of frames to slow bots down
         if rng.gen::<f32>() > 0.15 {
             continue;
         }
@@ -74,7 +74,6 @@ pub fn ai_bot_system(
         let dirs: [(i32, i32); 4] = [(0, 1), (0, -1), (1, 0), (-1, 0)];
 
         if in_danger {
-            // Try to flee
             let mut safe_dirs = Vec::new();
             for (ddx, ddy) in &dirs {
                 let nx = my_x as i32 + ddx;
@@ -91,6 +90,7 @@ pub fn ai_bot_system(
                 let (ddx, ddy) = safe_dirs[rng.gen_range(0..safe_dirs.len())];
                 let nx = (my_x as i32 + ddx) as u16;
                 let ny = (my_y as i32 + ddy) as u16;
+                // Movement target in pixel coords
                 mv.target = Vec2::new(nx as f32 * TILE_SIZE, ny as f32 * TILE_SIZE);
                 mv.moving = true;
                 update_bot_direction(&mut player, ddx, ddy);
@@ -108,40 +108,23 @@ pub fn ai_bot_system(
         }
 
         if near_enemy && stats.can_place_bomb() && rng.gen_bool(0.3) {
-            // Prevent bomb stacking
             let bomb_at_bot = bombs_q.iter().any(|(bp, _)| bp.x == my_x && bp.y == my_y);
             if !bomb_at_bot {
-            if let Some(sprites) = sprites.as_deref() {
-                stats.bombs_placed += 1;
-                let range = stats.bomb_range;
-                let remote = stats.remote_bomb;
-                commands.spawn((
-                    BombSprite,
-                    Bomb::new(player.id, range, remote),
-                    GridPosition::new(my_x, my_y),
-                    YSorted { base_layer: crate::rendering::Z_ENTITY_BASE },
-                    Sprite {
-                        image: sprites.bomb.clone(),
-                        texture_atlas: Some(TextureAtlas {
-                            layout: sprites.bomb_layout.clone(),
-                            index: 0,
-                        }),
-                        anchor: Anchor::BottomLeft,
-                        ..default()
-                    },
-                    Transform::from_xyz(
-                        my_x as f32 * TILE_SIZE,
-                        my_y as f32 * TILE_SIZE,
-                        crate::rendering::Z_ENTITY_BASE,
-                    ),
-                    SpriteAnimation {
-                        first_frame: 0,
-                        frame_count: 3,
-                        timer: Timer::from_seconds(1.0 / ANIM_FPS, TimerMode::Repeating),
-                    },
-                ));
+                if let (Some(mats), Some(game_meshes)) = (mats.as_deref(), game_meshes.as_deref()) {
+                    stats.bombs_placed += 1;
+                    let range = stats.bomb_range;
+                    let remote = stats.remote_bomb;
+                    let pos_3d = grid_to_3d(my_x, my_y, 0.3);
+                    commands.spawn((
+                        BombSprite,
+                        Bomb::new(player.id, range, remote),
+                        GridPosition::new(my_x, my_y),
+                        Mesh3d(game_meshes.bomb_sphere.clone()),
+                        MeshMaterial3d(mats.bomb.clone()),
+                        Transform::from_translation(pos_3d),
+                    ));
+                }
             }
-            } // end bomb_at_bot check
             continue;
         }
 

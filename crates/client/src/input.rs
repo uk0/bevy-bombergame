@@ -3,7 +3,6 @@
 // ==========================================================================
 
 use bevy::prelude::*;
-use bevy::sprite::Anchor;
 
 use lightyear::prelude::client::*;
 
@@ -15,8 +14,9 @@ use bombergame_shared::{
     protocol::*,
 };
 
-use crate::assets::{SfxAssets, SpriteAssets};
+use crate::assets::{GameMaterials, GameMeshes, SfxAssets};
 use crate::components::*;
+use crate::rendering::grid_to_3d;
 
 // ===========================================================================
 // Player input (SinglePlayer)
@@ -35,7 +35,8 @@ pub fn player_input(
     map: Option<Res<MapResource>>,
     bombs_q: Query<(&GridPosition, &Bomb), With<BombSprite>>,
     mut commands: Commands,
-    sprites: Option<Res<SpriteAssets>>,
+    mats: Option<Res<GameMaterials>>,
+    game_meshes: Option<Res<GameMeshes>>,
 ) {
     if *mode.get() != GameMode::SinglePlayer {
         return;
@@ -51,13 +52,6 @@ pub fn player_input(
 
     if !player.alive || mv.moving {
         return;
-    }
-
-    // Remote bomb detonation: press E or R to detonate all owned bombs
-    if stats.remote_bomb && (keys.just_pressed(KeyCode::KeyE) || keys.just_pressed(KeyCode::KeyR)) {
-        // We can't mutate bombs_q here since it's an immutable borrow,
-        // so we collect entity IDs and handle detonation via commands.
-        // Actually we need a mutable query for this — handled in a dedicated system below.
     }
 
     let mut dx: i32 = 0;
@@ -77,22 +71,25 @@ pub fn player_input(
         else if dy > 0 { player.direction = Direction::Up; }
         else if dy < 0 { player.direction = Direction::Down; }
 
-        // Check bomb collision: non-ghost players can't walk through bombs
         let bomb_at_target = bombs_q.iter().any(|(bp, _)| bp.x == nx && bp.y == ny);
         if map.0.is_walkable(nx, ny) && !(bomb_at_target && !stats.is_ghost) {
+            // Target is in pixel coords (same as shared game logic)
             mv.target = Vec2::new(nx as f32 * TILE_SIZE, ny as f32 * TILE_SIZE);
             mv.moving = true;
         }
     }
 
     if keys.just_pressed(KeyCode::Space) && stats.can_place_bomb() {
-        // Prevent bomb stacking: don't place if a bomb already exists at this tile
         let bomb_at_player = bombs_q.iter().any(|(bp, _)| bp.x == gp.x && bp.y == gp.y);
         if bomb_at_player {
             return;
         }
-        let sprites = match sprites.as_deref() {
-            Some(s) => s,
+        let mats = match mats.as_deref() {
+            Some(m) => m,
+            None => return,
+        };
+        let game_meshes = match game_meshes.as_deref() {
+            Some(m) => m,
             None => return,
         };
         stats.bombs_placed += 1;
@@ -101,30 +98,14 @@ pub fn player_input(
         }
         let range = stats.bomb_range;
         let remote = stats.remote_bomb;
+        let pos_3d = grid_to_3d(gp.x, gp.y, 0.3);
         commands.spawn((
             BombSprite,
             Bomb::new(player.id, range, remote),
             GridPosition::new(gp.x, gp.y),
-            YSorted { base_layer: crate::rendering::Z_ENTITY_BASE },
-            Sprite {
-                image: sprites.bomb.clone(),
-                texture_atlas: Some(TextureAtlas {
-                    layout: sprites.bomb_layout.clone(),
-                    index: 0,
-                }),
-                anchor: Anchor::BottomLeft,
-                ..default()
-            },
-            Transform::from_xyz(
-                gp.x as f32 * TILE_SIZE,
-                gp.y as f32 * TILE_SIZE,
-                crate::rendering::Z_ENTITY_BASE,
-            ),
-            SpriteAnimation {
-                first_frame: 0,
-                frame_count: 3,
-                timer: Timer::from_seconds(1.0 / ANIM_FPS, TimerMode::Repeating),
-            },
+            Mesh3d(game_meshes.bomb_sphere.clone()),
+            MeshMaterial3d(mats.bomb.clone()),
+            Transform::from_translation(pos_3d),
         ));
     }
 }
@@ -133,7 +114,6 @@ pub fn player_input(
 // Multiplayer: capture bomb press and buffer client input
 // ===========================================================================
 
-/// Runs at render framerate to capture Space press (bomb) so FixedPreUpdate doesn't miss it
 pub fn capture_bomb_press(
     keys: Res<ButtonInput<KeyCode>>,
     mut pending: ResMut<PendingBombPress>,
@@ -150,7 +130,7 @@ pub fn buffer_client_input(
 ) {
     let bomb = pending_bomb.0;
     if bomb {
-        pending_bomb.0 = false; // consume
+        pending_bomb.0 = false;
     }
 
     let up = keys.pressed(KeyCode::KeyW);

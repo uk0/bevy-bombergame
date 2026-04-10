@@ -1,26 +1,39 @@
 // ==========================================================================
-// Sprite / texture atlas loading, SpriteAssets, SfxAssets resources
+// 3D materials, meshes, and audio assets
 // ==========================================================================
 
 use bevy::prelude::*;
-use bombergame_shared::powerup::PowerupKind;
 
 // ---------------------------------------------------------------------------
 // Resources
 // ---------------------------------------------------------------------------
 
+/// Pre-built 3D materials for all game entities.
 #[derive(Resource)]
-pub struct SpriteAssets {
-    pub tileset: Handle<Image>,
-    pub tileset_layout: Handle<TextureAtlasLayout>,
-    pub players: Handle<Image>,
-    pub players_layout: Handle<TextureAtlasLayout>,
-    pub bomb: Handle<Image>,
-    pub bomb_layout: Handle<TextureAtlasLayout>,
-    pub explosion: Handle<Image>,
-    pub explosion_layout: Handle<TextureAtlasLayout>,
-    pub powerups: Handle<Image>,
-    pub powerups_layout: Handle<TextureAtlasLayout>,
+pub struct GameMaterials {
+    pub ground: Handle<StandardMaterial>,
+    pub wall: Handle<StandardMaterial>,
+    pub brick: Handle<StandardMaterial>,
+    pub player_colors: [Handle<StandardMaterial>; 4],
+    pub bomb: Handle<StandardMaterial>,
+    pub explosion: Handle<StandardMaterial>,
+    pub powerup_default: Handle<StandardMaterial>,
+    /// Gray translucent material for dead players
+    pub dead_player: Handle<StandardMaterial>,
+}
+
+/// Pre-built 3D meshes used across the game.
+#[derive(Resource)]
+pub struct GameMeshes {
+    pub ground_tile: Handle<Mesh>,
+    pub wall_cube: Handle<Mesh>,
+    pub brick_cube: Handle<Mesh>,
+    pub player_capsule: Handle<Mesh>,
+    pub bomb_sphere: Handle<Mesh>,
+    pub explosion_sphere: Handle<Mesh>,
+    pub powerup_sphere: Handle<Mesh>,
+    /// Small plane for health bar bg/fg
+    pub health_bar_plane: Handle<Mesh>,
 }
 
 #[derive(Resource)]
@@ -35,48 +48,118 @@ pub struct SfxAssets {
 }
 
 // ---------------------------------------------------------------------------
-// Sprite loading system
+// 3D asset setup system
 // ---------------------------------------------------------------------------
 
-pub fn load_sprites(
+pub fn setup_3d_assets(
     mut commands: Commands,
     asset_server: Res<AssetServer>,
-    mut layouts: ResMut<Assets<TextureAtlasLayout>>,
+    mut meshes: ResMut<Assets<Mesh>>,
+    mut materials: ResMut<Assets<StandardMaterial>>,
 ) {
-    let tileset = asset_server.load("sprites/tileset.png");
-    let tileset_layout = layouts.add(TextureAtlasLayout::from_grid(
-        UVec2::new(32, 48), 3, 1, None, None,  // 2.5D: tiles are 32x48 (32 top + 16 front face)
-    ));
+    // ---- Meshes ----
+    let game_meshes = GameMeshes {
+        ground_tile: meshes.add(Plane3d::default().mesh().size(1.0, 1.0)),
+        wall_cube: meshes.add(Cuboid::new(1.0, 1.0, 1.0)),
+        brick_cube: meshes.add(Cuboid::new(1.0, 0.8, 1.0)),
+        player_capsule: meshes.add(Capsule3d::new(0.25, 0.6)),
+        bomb_sphere: meshes.add(Sphere::new(0.3)),
+        explosion_sphere: meshes.add(Sphere::new(0.45)),
+        powerup_sphere: meshes.add(Sphere::new(0.2)),
+        health_bar_plane: meshes.add(Plane3d::default().mesh().size(0.6, 0.06)),
+    };
 
-    let players = asset_server.load("sprites/players.png");
-    let players_layout = layouts.add(TextureAtlasLayout::from_grid(
-        UVec2::new(32, 32), 12, 4, None, None,
-    ));
-
-    let bomb = asset_server.load("sprites/bomb.png");
-    let bomb_layout = layouts.add(TextureAtlasLayout::from_grid(
-        UVec2::new(32, 32), 3, 1, None, None,
-    ));
-
-    let explosion = asset_server.load("sprites/explosion.png");
-    let explosion_layout = layouts.add(TextureAtlasLayout::from_grid(
-        UVec2::new(32, 32), 5, 1, None, None,
-    ));
-
-    let powerups = asset_server.load("sprites/powerups.png");
-    let powerups_layout = layouts.add(TextureAtlasLayout::from_grid(
-        UVec2::new(32, 32), PowerupKind::count() as u32, 1, None, None,
-    ));
-
-    commands.insert_resource(SpriteAssets {
-        tileset, tileset_layout,
-        players, players_layout,
-        bomb, bomb_layout,
-        explosion, explosion_layout,
-        powerups, powerups_layout,
+    // ---- Materials ----
+    let ground = materials.add(StandardMaterial {
+        base_color: Color::srgb(0.22, 0.45, 0.18),
+        perceptual_roughness: 0.9,
+        metallic: 0.0,
+        ..default()
     });
 
-    // Load 8-bit sound effects
+    let wall = materials.add(StandardMaterial {
+        base_color: Color::srgb(0.4, 0.4, 0.45),
+        perceptual_roughness: 0.7,
+        metallic: 0.3,
+        ..default()
+    });
+
+    let brick = materials.add(StandardMaterial {
+        base_color: Color::srgb(0.55, 0.32, 0.18),
+        perceptual_roughness: 0.85,
+        metallic: 0.05,
+        ..default()
+    });
+
+    let player_colors = [
+        materials.add(StandardMaterial {
+            base_color: Color::srgb(0.2, 0.4, 0.9),
+            perceptual_roughness: 0.5,
+            metallic: 0.1,
+            ..default()
+        }),
+        materials.add(StandardMaterial {
+            base_color: Color::srgb(0.9, 0.2, 0.15),
+            perceptual_roughness: 0.5,
+            metallic: 0.1,
+            ..default()
+        }),
+        materials.add(StandardMaterial {
+            base_color: Color::srgb(0.2, 0.75, 0.3),
+            perceptual_roughness: 0.5,
+            metallic: 0.1,
+            ..default()
+        }),
+        materials.add(StandardMaterial {
+            base_color: Color::srgb(0.9, 0.8, 0.15),
+            perceptual_roughness: 0.5,
+            metallic: 0.1,
+            ..default()
+        }),
+    ];
+
+    let bomb = materials.add(StandardMaterial {
+        base_color: Color::srgb(0.08, 0.08, 0.1),
+        perceptual_roughness: 0.3,
+        metallic: 0.6,
+        ..default()
+    });
+
+    let explosion = materials.add(StandardMaterial {
+        base_color: Color::srgb(1.0, 0.6, 0.1),
+        emissive: LinearRgba::new(255.0 / 50.0, 150.0 / 50.0, 30.0 / 50.0, 1.0),
+        perceptual_roughness: 0.8,
+        metallic: 0.0,
+        ..default()
+    });
+
+    let powerup_default = materials.add(StandardMaterial {
+        base_color: Color::srgb(0.3, 0.9, 0.95),
+        emissive: LinearRgba::new(0.3, 0.9, 0.95, 1.0),
+        perceptual_roughness: 0.5,
+        metallic: 0.2,
+        ..default()
+    });
+
+    let dead_player = materials.add(StandardMaterial {
+        base_color: Color::srgba(0.4, 0.4, 0.4, 0.6),
+        alpha_mode: AlphaMode::Blend,
+        ..default()
+    });
+
+    commands.insert_resource(GameMaterials {
+        ground,
+        wall,
+        brick,
+        player_colors,
+        bomb,
+        explosion,
+        powerup_default,
+        dead_player,
+    });
+    commands.insert_resource(game_meshes);
+
+    // ---- Audio (unchanged) ----
     commands.insert_resource(SfxAssets {
         bomb_place: asset_server.load("audio/bomb_place.wav"),
         explosion: asset_server.load("audio/explosion.wav"),

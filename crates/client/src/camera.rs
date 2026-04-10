@@ -1,6 +1,7 @@
 // ==========================================================================
-// Spring Arm Camera — adjustable 2.5D orthographic camera.
-// Scroll wheel: zoom in/out. Q/E: tilt Y-compression. R: reset.
+// 3D Spring Arm Camera — adjustable perspective camera.
+// Scroll wheel: zoom (distance). Q/E: yaw rotate. R: reset.
+// Directional sun light + ambient light.
 // ==========================================================================
 
 use bevy::prelude::*;
@@ -9,150 +10,158 @@ use bevy::input::mouse::MouseWheel;
 use lightyear::prelude::client::*;
 
 use bombergame_shared::components::*;
-use bombergame_shared::config::*;
 use bombergame_shared::protocol::*;
 
 use crate::components::*;
 
 // ===========================================================================
-// Spring arm resource — runtime-adjustable camera parameters
+// Spring arm resource — runtime-adjustable 3D camera parameters
 // ===========================================================================
 
 #[derive(Resource)]
 pub struct SpringArm {
-    /// Y/X ratio: lower = more tilt. Range [0.5, 1.0]. Default 0.72.
-    pub y_ratio: f32,
-    /// Zoom: how many tiles visible horizontally. Range [10, 40]. Default 20.
-    pub zoom_tiles: f32,
-    /// Look-ahead: tiles north of player to show. Range [0, 10]. Default 5.
-    pub look_ahead: f32,
+    /// Distance from target (world units). Range [8, 40]. Default 15.
+    pub distance: f32,
+    /// Vertical angle in radians (negative = looking down). Default -0.9 (~50 deg down).
+    pub pitch: f32,
+    /// Horizontal angle in radians. Default 0.0 (looking north/negative Z).
+    pub yaw: f32,
+    /// Offset from player position (world units).
+    pub target_offset: Vec3,
 }
 
 impl Default for SpringArm {
     fn default() -> Self {
         Self {
-            y_ratio: 0.72,
-            zoom_tiles: 15.0,
-            look_ahead: 3.0,
+            distance: 15.0,
+            pitch: -0.9,
+            yaw: 0.0,
+            target_offset: Vec3::new(0.0, 2.0, 0.0),
         }
     }
 }
 
+/// Marker for the main 3D game camera (distinct from UI cameras).
+#[derive(Component)]
+pub struct GameCamera;
+
 // ===========================================================================
-// Camera setup
+// Camera + lighting setup
 // ===========================================================================
 
 pub fn setup_camera(mut commands: Commands) {
-    let map_w = CLASSIC_MAP_WIDTH as f32 * TILE_SIZE;
-    let map_h = CLASSIC_MAP_HEIGHT as f32 * TILE_SIZE;
-
-    let arm = SpringArm::default();
-    let scale_x = (arm.zoom_tiles * TILE_SIZE) / 1280.0;
-    let scale_y = scale_x / arm.y_ratio;
-
+    // 3D perspective camera
     commands.spawn((
-        Camera2d,
-        Transform {
-            translation: Vec3::new(map_w * 0.5, map_h * 0.5, 0.0),
-            scale: Vec3::new(scale_x, scale_y, 1.0),
+        GameCamera,
+        Camera3d::default(),
+        Transform::from_xyz(0.0, 15.0, 10.0).looking_at(Vec3::ZERO, Vec3::Y),
+    ));
+    commands.insert_resource(SpringArm::default());
+
+    // Directional sun light
+    commands.spawn((
+        DirectionalLight {
+            illuminance: 12000.0,
+            shadows_enabled: true,
             ..default()
         },
+        Transform::from_rotation(Quat::from_euler(EulerRot::XYZ, -0.8, 0.3, 0.0)),
     ));
-    commands.insert_resource(arm);
+
+    // Ambient light
+    commands.insert_resource(AmbientLight {
+        color: Color::srgb(0.9, 0.85, 0.8),
+        brightness: 300.0,
+    });
 }
 
 // ===========================================================================
-// Spring arm input — scroll wheel zoom, Q/E tilt, R reset
+// Spring arm input — scroll wheel zoom, Q/E yaw, R reset
 // ===========================================================================
 
 pub fn spring_arm_input(
     keys: Res<ButtonInput<KeyCode>>,
     mut scroll: EventReader<MouseWheel>,
     mut arm: ResMut<SpringArm>,
-    mut camera: Query<&mut Transform, With<Camera2d>>,
 ) {
-    let Ok(mut cam_tf) = camera.get_single_mut() else { return };
-    let mut changed = false;
-
     // Scroll wheel: zoom
     for ev in scroll.read() {
-        arm.zoom_tiles = (arm.zoom_tiles - ev.y * 2.0).clamp(10.0, 40.0);
-        changed = true;
+        arm.distance = (arm.distance - ev.y * 1.5).clamp(8.0, 40.0);
     }
 
-    // Q: more tilt (flatten), E: less tilt (upright)
+    // Q: rotate left, E: rotate right
     if keys.pressed(KeyCode::KeyQ) {
-        arm.y_ratio = (arm.y_ratio - 0.005).clamp(0.50, 1.0);
-        changed = true;
+        arm.yaw -= 0.02;
     }
     if keys.pressed(KeyCode::KeyE) {
-        arm.y_ratio = (arm.y_ratio + 0.005).clamp(0.50, 1.0);
-        changed = true;
+        arm.yaw += 0.02;
     }
 
     // R: reset to defaults
     if keys.just_pressed(KeyCode::KeyR) {
         *arm = SpringArm::default();
-        changed = true;
-    }
-
-    // Apply scale changes
-    if changed {
-        let scale_x = (arm.zoom_tiles * TILE_SIZE) / 1280.0;
-        let scale_y = scale_x / arm.y_ratio;
-        cam_tf.scale = Vec3::new(scale_x, scale_y, 1.0);
     }
 }
 
 // ===========================================================================
-// Camera follow with look-ahead
+// Camera follow with spring arm orbit
 // ===========================================================================
 
 pub fn camera_follow_system(
     time: Res<Time>,
     mode: Res<State<GameMode>>,
     arm: Res<SpringArm>,
-    local_player: Query<&Transform, (With<LocalPlayerMarker>, Without<Camera2d>)>,
-    predicted_players: Query<(&Transform, &NetPlayerId), (With<Predicted>, Without<Camera2d>)>,
-    mut camera: Query<&mut Transform, With<Camera2d>>,
+    local_player: Query<&Transform, (With<LocalPlayerMarker>, Without<GameCamera>)>,
+    predicted_players: Query<(&Transform, &NetPlayerId), (With<Predicted>, Without<GameCamera>)>,
+    mut camera: Query<&mut Transform, With<GameCamera>>,
 ) {
     let Ok(mut cam_tf) = camera.get_single_mut() else { return };
     let dt = time.delta_secs();
 
-    let target = match *mode.get() {
+    // Find the player position to follow
+    let player_pos = match *mode.get() {
         GameMode::SinglePlayer => {
             if let Ok(ptf) = local_player.get_single() {
-                ptf.translation.truncate()
+                ptf.translation
             } else {
                 return;
             }
         }
         _ => {
             if let Some((ptf, _)) = predicted_players.iter().next() {
-                ptf.translation.truncate()
+                ptf.translation
             } else {
                 return;
             }
         }
     };
 
-    // Look-ahead: camera center is NORTH of the player
-    let look_ahead = Vec2::new(0.0, TILE_SIZE * arm.look_ahead);
-    let offset_target = target + look_ahead;
-    let current = cam_tf.translation.truncate();
-    let new_pos = current.lerp(offset_target, CAMERA_LERP_SPEED * dt);
+    // Target: player position + offset
+    let target = player_pos + arm.target_offset;
 
-    // Clamp to map boundaries
-    let half_view_w = 1280.0 * cam_tf.scale.x * 0.5;
-    let half_view_h = 960.0 * cam_tf.scale.y * 0.5;
-    let map_w = CLASSIC_MAP_WIDTH as f32 * TILE_SIZE;
-    let map_h = CLASSIC_MAP_HEIGHT as f32 * TILE_SIZE;
+    // Compute camera position from spring arm orbit
+    // pitch: rotation around X axis (negative = looking down)
+    // yaw: rotation around Y axis
+    let cos_pitch = arm.pitch.cos();
+    let sin_pitch = arm.pitch.sin();
+    let cos_yaw = arm.yaw.cos();
+    let sin_yaw = arm.yaw.sin();
 
-    let min_x = half_view_w;
-    let max_x = (map_w - half_view_w).max(min_x);
-    let min_y = half_view_h;
-    let max_y = (map_h - half_view_h).max(min_y);
+    let offset = Vec3::new(
+        arm.distance * cos_pitch * sin_yaw,
+        -arm.distance * sin_pitch,
+        arm.distance * cos_pitch * cos_yaw,
+    );
 
-    cam_tf.translation.x = new_pos.x.clamp(min_x, max_x);
-    cam_tf.translation.y = new_pos.y.clamp(min_y, max_y);
+    let desired_pos = target + offset;
+
+    // Smooth lerp toward desired position
+    let lerp_speed = CAMERA_LERP_SPEED * dt;
+    let new_pos = cam_tf.translation.lerp(desired_pos, lerp_speed.min(1.0));
+
+    cam_tf.translation = new_pos;
+    // Always look at the target
+    *cam_tf = cam_tf.looking_at(target, Vec3::Y);
+    // Restore the smoothed position (looking_at overwrites translation)
+    cam_tf.translation = new_pos;
 }

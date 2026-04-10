@@ -1,12 +1,10 @@
 // ==========================================================================
-// Rendering: chunked tile renderer, sprite animation, movement lerp,
-// tile spawn/despawn, visual effects (big player, minimap, ARPG effects),
-// player sprite direction, health bars, floating damage, hit flash
+// 3D Rendering: chunked tile renderer, movement lerp, health bars,
+// floating damage text, screen shake, player name labels, minimap,
+// big player visual, hit flash, death material swap
 // ==========================================================================
 
 use bevy::prelude::*;
-use bevy::sprite::Anchor;
-use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
 
 use lightyear::prelude::client::*;
 
@@ -15,35 +13,33 @@ use bombergame_shared::config::*;
 use bombergame_shared::player::{Player, TempEffects};
 use bombergame_shared::protocol::*;
 
-use crate::assets::SpriteAssets;
+use crate::assets::{GameMaterials, GameMeshes};
+use crate::camera::GameCamera;
 use crate::components::*;
 
 // ===========================================================================
-// 2.5D Y-sort Z calculation
+// Coordinate conversion helpers
 // ===========================================================================
 
-/// Z-order layer constants.
-/// Walls and entities share the SAME base so Y-sorting handles occlusion:
-/// - Player north of wall → wall renders in front (correct 2.5D)
-/// - Player south of wall → player renders in front (correct 2.5D)
-pub const Z_GROUND: f32 = 0.0;
-/// Walls and entities on same Y-sort layer — occlusion by Y position.
-pub const Z_SORTABLE: f32 = 0.001;
-/// Explosions always on top of everything.
-pub const Z_EXPLOSION: f32 = 0.005;
+/// Convert pixel-space position (shared game logic) to 3D world coords.
+/// Game logic uses (gx * TILE_SIZE, gy * TILE_SIZE) pixel coords.
+/// 3D world: X=right, Y=up, Z=south (positive Z toward camera).
+pub fn pixel_to_3d(px: f32, py: f32, height: f32) -> Vec3 {
+    Vec3::new(px / TILE_SIZE, height, -py / TILE_SIZE)
+}
 
-// Keep old names as aliases for compatibility
-pub const Z_WALL_BASE: f32 = Z_SORTABLE;
-pub const Z_ENTITY_BASE: f32 = Z_SORTABLE;
+/// Convert grid coordinates to 3D center of tile.
+pub fn grid_to_3d(gx: u16, gy: u16, height: f32) -> Vec3 {
+    Vec3::new(gx as f32 + 0.5, height, -(gy as f32 + 0.5))
+}
 
-/// Calculate z-order for 2.5D. Lower Y (south/closer) = higher Z (in front).
-/// Entities at same Y as walls get a tiny +0.000001 to render in front.
-fn y_sort_z(base_layer: f32, world_y: f32, map_height: f32) -> f32 {
-    base_layer + (map_height - world_y / TILE_SIZE) * 0.00001
+/// Convert 3D world position back to pixel-space Vec2 for game logic.
+pub fn world3d_to_pixel(pos: Vec3) -> Vec2 {
+    Vec2::new(pos.x * TILE_SIZE, -pos.z * TILE_SIZE)
 }
 
 // ===========================================================================
-// Movement lerp
+// Movement lerp — interpolate in pixel space, write 3D transform
 // ===========================================================================
 
 pub fn movement_lerp_system(
@@ -51,66 +47,70 @@ pub fn movement_lerp_system(
     mut query: Query<(&mut Transform, &mut GridPosition, &mut MovementState, &Player)>,
 ) {
     let dt = time.delta_secs();
-    let move_speed = TILE_SIZE * 6.0; // 6 tiles per second
+    let move_speed = TILE_SIZE * 6.0; // 6 tiles per second (in pixel space)
     for (mut tf, mut gp, mut mv, player) in &mut query {
         if !player.alive { continue; }
         if !mv.moving { continue; }
 
-        let current = tf.translation.truncate();
-        let target = mv.target;
+        // Derive current pixel position from 3D transform
+        let current = world3d_to_pixel(tf.translation);
+        let target = mv.target; // pixel coords
+
         let diff = target - current;
         let dist = diff.length();
 
         if dist < 1.0 {
             // Snap to target
-            tf.translation.x = target.x;
-            tf.translation.y = target.y;
             gp.x = (target.x / TILE_SIZE).floor() as u16;
             gp.y = (target.y / TILE_SIZE).floor() as u16;
             mv.moving = false;
+            // Write 3D position — player stands on ground
+            tf.translation = pixel_to_3d(target.x, target.y, 0.55);
         } else {
             // Linear movement toward target
             let step = diff.normalize() * move_speed * dt;
-            if step.length() >= dist {
-                tf.translation.x = target.x;
-                tf.translation.y = target.y;
+            let new_pixel = if step.length() >= dist {
                 gp.x = (target.x / TILE_SIZE).floor() as u16;
                 gp.y = (target.y / TILE_SIZE).floor() as u16;
                 mv.moving = false;
+                target
             } else {
-                tf.translation.x += step.x;
-                tf.translation.y += step.y;
-            }
+                current + step
+            };
+            tf.translation = pixel_to_3d(new_pixel.x, new_pixel.y, 0.55);
         }
     }
 }
 
 // ===========================================================================
-// Chunked tile renderer — only spawn tiles near camera
+// Chunked 3D tile renderer — only spawn tiles near camera
 // ===========================================================================
 
 pub fn chunked_tile_renderer(
     mut commands: Commands,
-    camera: Query<&Transform, With<Camera2d>>,
+    camera: Query<&Transform, With<GameCamera>>,
     map: Option<Res<MapResource>>,
-    sprites: Option<Res<SpriteAssets>>,
+    mats: Option<Res<GameMaterials>>,
+    game_meshes: Option<Res<GameMeshes>>,
     mut spawned: Option<ResMut<SpawnedTileSet>>,
     existing_tiles: Query<(Entity, &TilePos), With<MapTile>>,
 ) {
     let Ok(cam_tf) = camera.get_single() else { return };
     let Some(map) = map else { return };
-    let Some(sprites) = sprites else { return };
+    let Some(mats) = mats else { return };
+    let Some(game_meshes) = game_meshes else { return };
     let Some(ref mut spawned) = spawned else { return };
 
-    let cam_x = (cam_tf.translation.x / TILE_SIZE).floor() as i32;
-    let cam_y = (cam_tf.translation.y / TILE_SIZE).floor() as i32;
+    // Camera is in 3D world coords — convert to grid
+    let cam_gx = cam_tf.translation.x.floor() as i32;
+    let cam_gy = (-cam_tf.translation.z).floor() as i32;
 
-    let min_x = (cam_x - TILE_RENDER_RADIUS).max(0) as u16;
-    let max_x = ((cam_x + TILE_RENDER_RADIUS) as u16).min(map.0.width - 1);
-    let min_y = (cam_y - TILE_RENDER_RADIUS).max(0) as u16;
-    let max_y = ((cam_y + TILE_RENDER_RADIUS) as u16).min(map.0.height - 1);
+    let min_x = (cam_gx - TILE_RENDER_RADIUS).max(0) as u16;
+    let max_x = ((cam_gx + TILE_RENDER_RADIUS) as u16).min(map.0.width - 1);
+    let min_y = (cam_gy - TILE_RENDER_RADIUS).max(0) as u16;
+    let max_y = ((cam_gy + TILE_RENDER_RADIUS) as u16).min(map.0.height - 1);
 
-    // Despawn tiles outside range (use slightly larger margin to avoid popping)
+    // Despawn tiles outside range
     let despawn_margin: u16 = 3;
     for (entity, tp) in &existing_tiles {
         if tp.x + despawn_margin < min_x || tp.x > max_x + despawn_margin
@@ -128,50 +128,41 @@ pub fn chunked_tile_renderer(
                 continue;
             }
             let tile = map.0.get(x, y);
-            let world_pos = Vec2::new(x as f32 * TILE_SIZE, y as f32 * TILE_SIZE);
+            let center_x = x as f32 + 0.5;
+            let center_z = -(y as f32 + 0.5);
 
-            // Always spawn ground tile at z=0.0
+            // Always spawn ground plane at Y=0
             commands.spawn((
                 MapTile,
                 TilePos { x, y },
-                Sprite {
-                    image: sprites.tileset.clone(),
-                    texture_atlas: Some(TextureAtlas {
-                        layout: sprites.tileset_layout.clone(),
-                        index: 0, // ground
-                    }),
-                    anchor: Anchor::BottomLeft,
-                    ..default()
-                },
-                Transform::from_translation(world_pos.extend(0.0)),
+                Mesh3d(game_meshes.ground_tile.clone()),
+                MeshMaterial3d(mats.ground.clone()),
+                Transform::from_xyz(center_x, 0.0, center_z),
             ));
 
-            // For walls and bricks, add overlay on top of the ground with Y-sorted z.
-            // 2.5D: the 32x48 tileset already has built-in front face depth — no shadow needed.
-            if tile == TileKind::Wall || tile == TileKind::Brick {
-                let overlay_idx = match tile {
-                    TileKind::Wall => 1,
-                    TileKind::Brick => 2,
-                    _ => unreachable!(),
-                };
-
-                // Overlay sprite with Y-sorted z for proper 2.5D occlusion.
-                // Southern walls (lower Y) get higher z → render in front of northern walls.
-                let overlay_z = y_sort_z(Z_WALL_BASE, world_pos.y, map.0.height as f32);
+            // For walls: cuboid sitting on ground (Y center = 0.5)
+            if tile == TileKind::Wall {
                 commands.spawn((
                     MapTile,
                     TileOverlay,
+                    TileWall,
                     TilePos { x, y },
-                    Sprite {
-                        image: sprites.tileset.clone(),
-                        texture_atlas: Some(TextureAtlas {
-                            layout: sprites.tileset_layout.clone(),
-                            index: overlay_idx,
-                        }),
-                        anchor: Anchor::BottomLeft,
-                        ..default()
-                    },
-                    Transform::from_translation(world_pos.extend(overlay_z)),
+                    Mesh3d(game_meshes.wall_cube.clone()),
+                    MeshMaterial3d(mats.wall.clone()),
+                    Transform::from_xyz(center_x, 0.5, center_z),
+                ));
+            }
+
+            // For bricks: slightly shorter cuboid (0.8 tall, center at 0.4)
+            if tile == TileKind::Brick {
+                commands.spawn((
+                    MapTile,
+                    TileOverlay,
+                    TileBrick,
+                    TilePos { x, y },
+                    Mesh3d(game_meshes.brick_cube.clone()),
+                    MeshMaterial3d(mats.brick.clone()),
+                    Transform::from_xyz(center_x, 0.4, center_z),
                 ));
             }
 
@@ -181,35 +172,13 @@ pub fn chunked_tile_renderer(
 }
 
 // ===========================================================================
-// Y-sort system — update z for moving entities each frame
-// ===========================================================================
-
-/// Updates z-order for all entities with `YSorted` marker based on their Y position.
-/// This creates proper 2.5D occlusion: entities further south (lower Y) render in front.
-pub fn y_sort_system(
-    map: Option<Res<MapResource>>,
-    mut query: Query<(&mut Transform, &YSorted)>,
-) {
-    let Some(map) = map else { return };
-    let map_height = map.0.height as f32;
-    for (mut tf, ysorted) in &mut query {
-        // Tiny epsilon so entities at same Y as walls render slightly in front
-        tf.translation.z = y_sort_z(ysorted.base_layer, tf.translation.y, map_height) + 0.000002;
-    }
-}
-
-// NOTE: depth_scale_system removed — all perspective handled by camera,
-// no runtime scale hacks on entities.
-
-// ===========================================================================
 // Screen shake — applies a small random offset to the camera each frame
-// while the shake timer is active. Triggered by explosions.
 // ===========================================================================
 
 pub fn screen_shake_system(
     time: Res<Time>,
     mut shake: ResMut<ScreenShake>,
-    mut camera: Query<&mut Transform, With<Camera2d>>,
+    mut camera: Query<&mut Transform, With<GameCamera>>,
 ) {
     if shake.timer <= 0.0 {
         return;
@@ -217,13 +186,11 @@ pub fn screen_shake_system(
     shake.timer -= time.delta_secs();
     let Ok(mut cam_tf) = camera.get_single_mut() else { return };
     if shake.timer <= 0.0 {
-        // Shake ended — camera follow system will snap back next frame
         shake.intensity = 0.0;
         return;
     }
-    // Decaying intensity
     let t = shake.timer.max(0.0);
-    let strength = shake.intensity * (t / 0.3).min(1.0);
+    let strength = shake.intensity * (t / 0.3).min(1.0) * 0.03; // scale down for 3D
     let seed = (time.elapsed_secs() * 1000.0) as u32;
     let ox = ((seed.wrapping_mul(374761393) >> 16) % 200) as f32 / 100.0 - 1.0;
     let oy = ((seed.wrapping_mul(668265263) >> 16) % 200) as f32 / 100.0 - 1.0;
@@ -232,66 +199,7 @@ pub fn screen_shake_system(
 }
 
 // ===========================================================================
-// Sprite animation
-// ===========================================================================
-
-pub fn animate_sprites(
-    time: Res<Time>,
-    mut query: Query<(&mut SpriteAnimation, &mut Sprite)>,
-) {
-    for (mut anim, mut sprite) in &mut query {
-        anim.timer.tick(time.delta());
-        if anim.timer.just_finished() {
-            if let Some(ref mut atlas) = sprite.texture_atlas {
-                let current_offset = atlas.index - anim.first_frame;
-                let next_offset = (current_offset + 1) % anim.frame_count;
-                atlas.index = anim.first_frame + next_offset;
-            }
-        }
-    }
-}
-
-// ===========================================================================
-// Update player sprite direction
-// ===========================================================================
-
-#[allow(dead_code)]
-pub fn player_sprite_index(color_idx: usize, direction: &Direction, frame: usize) -> usize {
-    let dir_offset = match direction {
-        Direction::Down => 0,
-        Direction::Left => 3,
-        Direction::Right => 6,
-        Direction::Up => 9,
-    };
-    color_idx * 12 + dir_offset + (frame % 3)
-}
-
-/// Update player sprite direction — changes first_frame based on facing direction
-pub fn update_player_sprite_direction(
-    mut players: Query<(&Player, &mut SpriteAnimation, &mut Sprite)>,
-) {
-    for (player, mut anim, mut sprite) in &mut players {
-        let color_idx = player.id.0 as usize % 4;
-        let dir_offset = match player.direction {
-            Direction::Down => 0,
-            Direction::Up => 3,
-            Direction::Left => 6,
-            Direction::Right => 9,
-        };
-        let new_first = color_idx * 12 + dir_offset;
-        if anim.first_frame != new_first {
-            anim.first_frame = new_first;
-            // Also update current sprite index
-            if let Some(ref mut atlas) = sprite.texture_atlas {
-                let current_offset = (atlas.index.saturating_sub(anim.first_frame)) % anim.frame_count;
-                atlas.index = new_first + current_offset;
-            }
-        }
-    }
-}
-
-// ===========================================================================
-// BigPlayer visual effect
+// BigPlayer visual effect (scale up)
 // ===========================================================================
 
 pub fn update_big_player_visual(
@@ -301,7 +209,6 @@ pub fn update_big_player_visual(
         if effects.big_player_timer.is_some() {
             tf.scale = Vec3::splat(1.5);
         } else {
-            // Only reset if it was scaled up
             if tf.scale.x > 1.0 {
                 tf.scale = Vec3::splat(1.0);
             }
@@ -310,7 +217,7 @@ pub fn update_big_player_visual(
 }
 
 // ===========================================================================
-// Minimap
+// Minimap (UI-based, works the same with 3D camera)
 // ===========================================================================
 
 pub fn spawn_minimap(commands: &mut Commands) {
@@ -354,7 +261,7 @@ pub fn update_minimap(
     let view_radius = TILE_RENDER_RADIUS as f32 * 1.2;
     let scale = radar_half / (view_radius * TILE_SIZE);
 
-    // Get local player world position
+    // Get local player world position (in pixel coords for minimap math)
     let center = match *mode.get() {
         GameMode::SinglePlayer => {
             local_player_sp.get_single().ok().map(|gp| Vec2::new(gp.x as f32 * TILE_SIZE, gp.y as f32 * TILE_SIZE))
@@ -380,10 +287,8 @@ pub fn update_minimap(
         BorderRadius::all(Val::Px(3.0)),
     )).set_parent(root_entity);
 
-    // Coordinate label at bottom of minimap
-    let (cx, cy) = match center {
-        c => ((c.x / TILE_SIZE).floor() as i32, (c.y / TILE_SIZE).floor() as i32),
-    };
+    // Coordinate label
+    let (cx, cy) = ((center.x / TILE_SIZE).floor() as i32, (center.y / TILE_SIZE).floor() as i32);
     commands.spawn((
         MinimapDot,
         Text::new(format!("({},{})", cx, cy)),
@@ -425,18 +330,17 @@ pub fn update_minimap(
         Color::srgb(1.0, 0.9, 0.2),
     ];
 
-    // Draw other players as dots
     match *mode.get() {
         GameMode::SinglePlayer => {
             for (player, gp) in &all_sp_players {
                 if !player.alive { continue; }
-                if player.id == PlayerId(0) { continue; } // skip self
+                if player.id == PlayerId(0) { continue; }
                 let world = Vec2::new(gp.x as f32 * TILE_SIZE, gp.y as f32 * TILE_SIZE);
                 let dx = (world.x - center.x) * scale;
                 let dy = (world.y - center.y) * scale;
                 if dx.abs() > radar_half || dy.abs() > radar_half { continue; }
                 let px = radar_half + dx - 2.0;
-                let py = radar_half - dy - 2.0; // flip Y
+                let py = radar_half - dy - 2.0;
                 let color = dot_colors[(player.id.0 as usize) % dot_colors.len()];
                 commands.spawn((
                     MinimapDot,
@@ -480,63 +384,48 @@ pub fn update_minimap(
 }
 
 // ===========================================================================
-// Create white pixel resource for solid-color sprites
+// ARPG Health bars — spawn as children of Player entities (3D planes)
 // ===========================================================================
 
-pub fn setup_white_pixel(
-    mut commands: Commands,
-    mut images: ResMut<Assets<Image>>,
-) {
-    let image = Image::new_fill(
-        Extent3d { width: 1, height: 1, depth_or_array_layers: 1 },
-        TextureDimension::D2,
-        &[255, 255, 255, 255],
-        TextureFormat::Rgba8UnormSrgb,
-        default(),
-    );
-    let handle = images.add(image);
-    commands.insert_resource(WhitePixel(handle));
-}
-
-// ===========================================================================
-// ARPG Health bars — spawn as children of Player entities
-// ===========================================================================
-
-/// Auto-spawn health bar sprites for any Player that doesn't have one yet
+/// Auto-spawn health bar meshes for any Player that doesn't have one yet
 pub fn health_bar_spawn_system(
     mut commands: Commands,
-    white_pixel: Option<Res<WhitePixel>>,
+    mats: Option<Res<GameMaterials>>,
+    game_meshes: Option<Res<GameMeshes>>,
+    mut mat_assets: ResMut<Assets<StandardMaterial>>,
     players: Query<(Entity, &Player), Without<HasHealthBar>>,
 ) {
-    let Some(wp) = white_pixel else { return };
+    let Some(game_meshes) = game_meshes else { return };
+    let Some(_mats) = mats else { return };
 
     for (entity, player) in &players {
         if !player.alive { continue; }
 
-        // Background bar (dark gray)
+        // Background bar (dark gray) — small plane above player
+        let bg_mat = mat_assets.add(StandardMaterial {
+            base_color: Color::srgba(0.15, 0.15, 0.15, 0.8),
+            alpha_mode: AlphaMode::Blend,
+            unlit: true,
+            ..default()
+        });
         let bg = commands.spawn((
             HealthBarBg,
-            Sprite {
-                image: wp.0.clone(),
-                color: Color::srgba(0.15, 0.15, 0.15, 0.8),
-                custom_size: Some(Vec2::new(20.0, 3.0)),
-                anchor: Anchor::BottomLeft,
-                ..default()
-            },
-            Transform::from_translation(Vec3::new(6.0, 40.0, 50.0)),
+            Mesh3d(game_meshes.health_bar_plane.clone()),
+            MeshMaterial3d(bg_mat),
+            Transform::from_translation(Vec3::new(0.0, 1.2, 0.0)),
         )).id();
 
-        // Foreground bar (colored by HP)
+        // Foreground bar (green) — slightly above bg
+        let fg_mat = mat_assets.add(StandardMaterial {
+            base_color: Color::srgb(0.2, 0.9, 0.2),
+            unlit: true,
+            ..default()
+        });
         let fg = commands.spawn((
             HealthBarFg,
-            Sprite {
-                image: wp.0.clone(),
-                color: Color::srgb(0.2, 0.9, 0.2),
-                custom_size: Some(Vec2::new(20.0, 3.0)),
-                anchor: Anchor::BottomLeft,
-                ..default()
-            },
-            Transform::from_translation(Vec3::new(6.0, 40.0, 51.0)),
+            Mesh3d(game_meshes.health_bar_plane.clone()),
+            MeshMaterial3d(fg_mat),
+            Transform::from_translation(Vec3::new(0.0, 1.21, 0.0)),
         )).id();
 
         commands.entity(entity).insert(HasHealthBar);
@@ -544,30 +433,29 @@ pub fn health_bar_spawn_system(
     }
 }
 
-/// Update health bar color and width based on current HP
+/// Update health bar scale/color based on current HP
 pub fn health_bar_update_system(
     players: Query<(&Health, &Children), With<HasHealthBar>>,
-    mut fg_sprites: Query<(&mut Sprite, &mut Transform), (With<HealthBarFg>, Without<HealthBarBg>)>,
+    mut fg_transforms: Query<(&mut Transform, &MeshMaterial3d<StandardMaterial>), (With<HealthBarFg>, Without<HealthBarBg>)>,
+    mut mat_assets: ResMut<Assets<StandardMaterial>>,
 ) {
     for (health, children) in &players {
         for &child in children.iter() {
-            if let Ok((mut sprite, mut tf)) = fg_sprites.get_mut(child) {
+            if let Ok((mut tf, mat_handle)) = fg_transforms.get_mut(child) {
                 let ratio = health.current as f32 / health.max as f32;
-                let bar_width = 20.0 * ratio;
-                sprite.custom_size = Some(Vec2::new(bar_width, 3.0));
+                tf.scale.x = ratio;
 
                 // Color based on HP ratio
-                sprite.color = if ratio > 0.66 {
+                let color = if ratio > 0.66 {
                     Color::srgb(0.2, 0.9, 0.2) // green
                 } else if ratio > 0.33 {
                     Color::srgb(0.95, 0.85, 0.15) // yellow
                 } else {
                     Color::srgb(0.95, 0.2, 0.15) // red
                 };
-
-                // Ensure position stays consistent
-                tf.translation.x = 6.0;
-                tf.translation.y = 40.0;
+                if let Some(mat) = mat_assets.get_mut(&mat_handle.0) {
+                    mat.base_color = color;
+                }
             }
         }
     }
@@ -593,10 +481,9 @@ pub fn health_bar_death_system(
 }
 
 // ===========================================================================
-// Floating damage text — drifts upward and fades out
+// Floating damage text — drifts upward and fades out (Text2d in 3D space)
 // ===========================================================================
 
-/// Spawn a floating damage number at a world position
 pub fn spawn_floating_damage(
     commands: &mut Commands,
     world_pos: Vec3,
@@ -605,17 +492,16 @@ pub fn spawn_floating_damage(
     commands.spawn((
         FloatingText {
             timer: Timer::from_seconds(1.0, TimerMode::Once),
-            velocity_y: 60.0,
+            velocity_y: 2.0, // world units per second (was 60 pixels)
         },
         Text2d::new(text.to_string()),
         TextFont { font_size: 16.0, ..default() },
         TextColor(Color::srgb(1.0, 0.2, 0.15)),
         Transform::from_translation(Vec3::new(
-            world_pos.x + 16.0,
-            world_pos.y + 32.0,
-            100.0,
+            world_pos.x,
+            world_pos.y + 1.0,
+            world_pos.z,
         )),
-        Anchor::Center,
     ));
 }
 
@@ -629,7 +515,7 @@ pub fn floating_text_system(
     for (entity, mut ft, mut tf, mut color) in &mut texts {
         ft.timer.tick(time.delta());
 
-        // Drift upward
+        // Drift upward in 3D (Y axis)
         tf.translation.y += ft.velocity_y * dt;
 
         // Fade out over lifetime
@@ -646,38 +532,38 @@ pub fn floating_text_system(
 }
 
 // ===========================================================================
-// Hit flash — sprite turns bright white briefly
+// Hit flash — swap to bright material briefly
 // ===========================================================================
 
 pub fn hit_flash_system(
     time: Res<Time>,
     mut commands: Commands,
-    mut flashed: Query<(Entity, &mut HitFlash, &mut Sprite)>,
+    mats: Option<Res<GameMaterials>>,
+    mut flashed: Query<(Entity, &mut HitFlash, &Player, &mut MeshMaterial3d<StandardMaterial>)>,
 ) {
-    for (entity, mut flash, mut sprite) in &mut flashed {
+    let Some(mats) = mats else { return };
+    for (entity, mut flash, player, mut mat_handle) in &mut flashed {
         flash.timer.tick(time.delta());
         if flash.timer.finished() {
-            // Reset to normal (no tint)
-            sprite.color = Color::WHITE;
+            // Restore original player color
+            let color_idx = player.id.0 as usize % 4;
+            mat_handle.0 = mats.player_colors[color_idx].clone();
             commands.entity(entity).remove::<HitFlash>();
-        } else {
-            // HDR bright flash for visibility
-            sprite.color = Color::srgb(10.0, 10.0, 10.0);
         }
+        // During flash, we keep the current (white-ish) material
+        // which was set when HitFlash was inserted
     }
 }
 
 // ===========================================================================
-// Player name labels (SinglePlayer) — spawn as children
+// Player name labels (SinglePlayer) — Text2d children in 3D space
 // ===========================================================================
 
-/// Auto-spawn "P1", "P2" name labels above players in singleplayer
 pub fn player_name_label_system(
     mut commands: Commands,
     mode: Res<State<GameMode>>,
     players: Query<(Entity, &Player), Without<HasNameLabel>>,
 ) {
-    // Only for singleplayer — MP handles labels in networking.rs
     if *mode.get() != GameMode::SinglePlayer { return; }
 
     for (entity, player) in &players {
@@ -689,8 +575,7 @@ pub fn player_name_label_system(
                 Text2d::new(label_text),
                 TextFont { font_size: 12.0, ..default() },
                 TextColor(Color::WHITE),
-                Transform::from_translation(Vec3::new(16.0, 46.0, 52.0)),
-                Anchor::Center,
+                Transform::from_translation(Vec3::new(0.0, 1.5, 0.0)),
             ));
         });
     }

@@ -58,12 +58,7 @@ pub struct AiBot {
 #[derive(Component)]
 pub struct TileOverlay;
 
-/// Marker for entities that participate in Y-based Z sorting (2.5D perspective).
-/// Lower Y (closer to camera / south) → higher Z → renders in front.
-#[derive(Component)]
-pub struct YSorted {
-    pub base_layer: f32,
-}
+// YSorted removed — 3D rendering uses depth buffer, no manual Z sorting needed
 
 #[derive(Component)]
 pub struct BrTileOverlay;
@@ -174,9 +169,7 @@ pub struct MinimapDot;
 // Resources
 // ---------------------------------------------------------------------------
 
-/// 1x1 white pixel image handle for solid-color sprites (health bars, etc.)
-#[derive(Resource)]
-pub struct WhitePixel(pub Handle<Image>);
+// WhitePixel removed — 3D health bars use GameMaterials/GameMeshes
 
 /// Stores the local netcode client ID for game-over winner comparison.
 #[derive(Resource)]
@@ -253,13 +246,12 @@ pub struct ScreenShake {
     pub intensity: f32,
 }
 
-// ---------------------------------------------------------------------------
-// Animation
-// ---------------------------------------------------------------------------
+// SpriteAnimation removed — 3D entities don't use sprite sheet animation
 
+/// Marker for 3D wall tiles (used for despawning on brick destroy)
 #[derive(Component)]
-pub struct SpriteAnimation {
-    pub first_frame: usize,
-    pub frame_count: usize,
-    pub timer: Timer,
-}
+pub struct TileWall;
+
+/// Marker for 3D brick tiles
+#[derive(Component)]
+pub struct TileBrick;

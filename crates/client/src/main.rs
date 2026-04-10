@@ -1,5 +1,5 @@
 // ==========================================================================
-// BomberGame Client — Bevy 0.15 + lightyear 0.19
+// BomberGame Client — Bevy 0.15 + lightyear 0.19 — 3D Rendering
 // ==========================================================================
 #![allow(dead_code)]
 
@@ -58,15 +58,14 @@ fn main() {
             .set(AssetPlugin {
                 file_path: asset_path.to_string_lossy().into_owned(),
                 ..default()
-            })
-            .set(ImagePlugin::default_nearest()),
+            }),
     );
 
     // States
     app.init_state::<GamePhase>();
     app.init_state::<GameMode>();
 
-    // Lightyear client plugins (always present, connection is lazy)
+    // Lightyear client plugins
     let server_addr = std::net::SocketAddr::new(
         std::net::IpAddr::V4(SERVER_ADDR.parse::<std::net::Ipv4Addr>().unwrap()),
         SERVER_PORT,
@@ -105,10 +104,9 @@ fn main() {
     app.insert_resource(LocalClientId(client_id));
     app.insert_resource(ScreenShake::default());
 
-    // Startup
+    // Startup — 3D camera + lighting + 3D assets
     app.add_systems(Startup, camera::setup_camera);
-    app.add_systems(Startup, assets::load_sprites);
-    app.add_systems(Startup, rendering::setup_white_pixel);
+    app.add_systems(Startup, assets::setup_3d_assets);
 
     // Menu systems
     app.add_systems(OnEnter(GamePhase::Loading), menu::setup_menu);
@@ -136,18 +134,15 @@ fn main() {
             .run_if(in_state(GamePhase::Playing)),
     );
 
-    // Playing systems — rendering, camera, HUD, ARPG effects
+    // Playing systems — 3D rendering, camera, HUD
     app.add_systems(
         Update,
         (
             rendering::movement_lerp_system,
             camera::spring_arm_input,
             camera::camera_follow_system,
-            rendering::animate_sprites,
             rendering::update_big_player_visual,
             rendering::chunked_tile_renderer,
-            rendering::y_sort_system,
-            rendering::update_player_sprite_direction,
             rendering::update_minimap,
             rendering::screen_shake_system,
             rendering::health_bar_spawn_system,
@@ -163,13 +158,13 @@ fn main() {
             .run_if(in_state(GamePhase::Playing)),
     );
 
-    // Game over input runs EVERY FRAME (critical lifecycle fix)
+    // Game over input runs EVERY FRAME
     app.add_systems(Update, game::game_over_input);
 
     // UI lifecycle manager runs every frame
     app.add_systems(Update, menu::ui_lifecycle_manager);
 
-    // Multiplayer systems (only when connected)
+    // Multiplayer systems
     app.add_systems(
         Update,
         (
@@ -195,7 +190,7 @@ fn main() {
             ),
     );
 
-    // Capture bomb press at render framerate (Update runs at 60fps, FixedPreUpdate at tick rate)
+    // Capture bomb press at render framerate
     app.add_systems(
         Update,
         input::capture_bomb_press.run_if(

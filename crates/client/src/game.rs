@@ -1,11 +1,10 @@
 // ==========================================================================
 // Game setup (SP & MP), bomb tick, explosion tick, powerup pickup,
 // player death, round over check, temp effects, knife attack, remote bomb,
-// game over
+// game over — 3D rendering version
 // ==========================================================================
 
 use bevy::prelude::*;
-use bevy::sprite::Anchor;
 use rand::Rng;
 
 use lightyear::prelude::client::*;
@@ -20,10 +19,10 @@ use bombergame_shared::{
     zone::ShrinkingZone,
 };
 
-use crate::assets::{SfxAssets, SpriteAssets};
+use crate::assets::{GameMaterials, GameMeshes, SfxAssets};
 use crate::components::*;
 use crate::hud::{spawn_hud, spawn_vignette};
-use crate::rendering::{spawn_minimap, spawn_floating_damage};
+use crate::rendering::{spawn_minimap, spawn_floating_damage, pixel_to_3d, grid_to_3d};
 
 // ===========================================================================
 // Setup game (SinglePlayer or Multiplayer)
@@ -32,36 +31,25 @@ use crate::rendering::{spawn_minimap, spawn_floating_damage};
 pub fn setup_game(
     mut commands: Commands,
     mode: Res<State<GameMode>>,
-    sprites: Option<Res<SpriteAssets>>,
-    // Force-despawn ALL old entities
-    old_menu: Query<Entity, With<MenuUi>>,
-    old_go: Query<Entity, With<GameOverUi>>,
-    old_players: Query<Entity, With<Player>>,
-    old_tiles: Query<Entity, With<MapTile>>,
-    old_bombs: Query<Entity, With<BombSprite>>,
-    old_explosions: Query<Entity, With<ExplosionSprite>>,
-    old_powerups: Query<Entity, With<PowerupSprite>>,
-    old_hud: Query<Entity, With<HudRoot>>,
-    old_scoreboard: Query<Entity, With<ScoreboardUi>>,
-    old_bots: Query<Entity, With<AiBot>>,
-    old_misc: Query<Entity, Or<(With<BrTileOverlay>, With<KillFeedEntry>, With<DeathPopup>, With<MinimapRoot>, With<MinimapDot>, With<KillFeedRoot>)>>,
-    old_vignette: Query<Entity, With<VignetteOverlay>>,
-    old_floating: Query<Entity, With<FloatingText>>,
+    mats: Option<Res<GameMaterials>>,
+    game_meshes: Option<Res<GameMeshes>>,
+    // Force-despawn ALL old entities — combined into fewer queries to stay under 16 params
+    old_game_entities: Query<Entity, Or<(
+        With<MenuUi>, With<GameOverUi>, With<Player>, With<MapTile>,
+        With<BombSprite>, With<ExplosionSprite>, With<PowerupSprite>,
+    )>>,
+    old_ui_entities: Query<Entity, Or<(
+        With<HudRoot>, With<ScoreboardUi>, With<AiBot>, With<BrTileOverlay>,
+        With<KillFeedEntry>, With<DeathPopup>, With<MinimapRoot>,
+    )>>,
+    old_misc_entities: Query<Entity, Or<(
+        With<MinimapDot>, With<KillFeedRoot>, With<VignetteOverlay>, With<FloatingText>,
+    )>>,
 ) {
     // Despawn everything from previous game
-    for e in old_menu.iter()
-        .chain(old_go.iter())
-        .chain(old_players.iter())
-        .chain(old_tiles.iter())
-        .chain(old_bombs.iter())
-        .chain(old_explosions.iter())
-        .chain(old_powerups.iter())
-        .chain(old_hud.iter())
-        .chain(old_scoreboard.iter())
-        .chain(old_bots.iter())
-        .chain(old_misc.iter())
-        .chain(old_vignette.iter())
-        .chain(old_floating.iter())
+    for e in old_game_entities.iter()
+        .chain(old_ui_entities.iter())
+        .chain(old_misc_entities.iter())
     {
         commands.entity(e).despawn_recursive();
     }
@@ -78,7 +66,7 @@ pub fn setup_game(
 
     match current_mode {
         GameMode::SinglePlayer => {
-            setup_singleplayer(&mut commands, sprites.as_deref());
+            setup_singleplayer(&mut commands, mats.as_deref(), game_meshes.as_deref());
         }
         GameMode::ClassicMultiplayer => {
             setup_multiplayer(&mut commands, false);
@@ -101,28 +89,36 @@ pub fn setup_game(
 // SinglePlayer setup
 // ===========================================================================
 
-fn setup_singleplayer(commands: &mut Commands, sprites: Option<&SpriteAssets>) {
+fn setup_singleplayer(
+    commands: &mut Commands,
+    mats: Option<&GameMaterials>,
+    game_meshes: Option<&GameMeshes>,
+) {
     let mut map = GameMap::generate_classic();
     let spawns = map.spawn_positions(4);
     for sp in &spawns {
         map.clear_spawn_area(sp);
     }
 
-    let sprites = match sprites {
-        Some(s) => s,
+    let mats = match mats {
+        Some(m) => m,
+        None => return,
+    };
+    let game_meshes = match game_meshes {
+        Some(m) => m,
         None => return,
     };
 
-    // Don't spawn tiles here — chunked_tile_renderer will handle it each frame
-    // Insert resource to track spawned tiles
+    // chunked_tile_renderer will handle tile spawning
     commands.insert_resource(SpawnedTileSet::default());
 
     // Spawn players (index 0 = human, 1-3 = AI)
     for (i, sp) in spawns.iter().enumerate() {
         let pid = PlayerId(i as u32);
-        let world_pos = sp.to_world();
-        let color_row = i; // row in spritesheet
-        let sprite_index = color_row * 12 + 1; // facing down, middle frame
+        let world_pos = sp.to_world(); // pixel coords
+        let color_idx = i % 4;
+
+        let pos_3d = pixel_to_3d(world_pos.x, world_pos.y, 0.55);
 
         let player_entity = commands.spawn((
             Player { id: pid, direction: Direction::Down, alive: true },
@@ -133,22 +129,9 @@ fn setup_singleplayer(commands: &mut Commands, sprites: Option<&SpriteAssets>) {
             Velocity::default(),
             Health::default(),
             MovementState { target: world_pos, moving: false },
-            YSorted { base_layer: crate::rendering::Z_ENTITY_BASE },
-            Sprite {
-                image: sprites.players.clone(),
-                texture_atlas: Some(TextureAtlas {
-                    layout: sprites.players_layout.clone(),
-                    index: sprite_index,
-                }),
-                anchor: Anchor::BottomLeft,
-                ..default()
-            },
-            Transform::from_translation(world_pos.extend(crate::rendering::Z_ENTITY_BASE)),
-            SpriteAnimation {
-                first_frame: sprite_index,
-                frame_count: 3,
-                timer: Timer::from_seconds(1.0 / ANIM_FPS, TimerMode::Repeating),
-            },
+            Mesh3d(game_meshes.player_capsule.clone()),
+            MeshMaterial3d(mats.player_colors[color_idx].clone()),
+            Transform::from_translation(pos_3d),
         )).id();
 
         if i == 0 {
@@ -163,10 +146,7 @@ fn setup_singleplayer(commands: &mut Commands, sprites: Option<&SpriteAssets>) {
     commands.insert_resource(SpawnPoints(spawns));
     commands.insert_resource(GameStartTimer(Timer::from_seconds(GAME_START_DELAY, TimerMode::Once)));
 
-    // Spawn HUD
     spawn_hud(commands);
-
-    // Spawn minimap
     spawn_minimap(commands);
 }
 
@@ -175,7 +155,6 @@ fn setup_singleplayer(commands: &mut Commands, sprites: Option<&SpriteAssets>) {
 // ===========================================================================
 
 fn setup_multiplayer(commands: &mut Commands, is_br: bool) {
-    // Just connect using the config already registered in main()
     commands.connect_client();
 
     if is_br {
@@ -198,7 +177,8 @@ pub fn bomb_tick_system(
     mut bombs: Query<(Entity, &mut Bomb, &GridPosition), With<BombSprite>>,
     mut player_stats: Query<(&Player, &mut PlayerStats)>,
     overlay_tiles: Query<(Entity, &TilePos), With<TileOverlay>>,
-    sprites: Option<Res<SpriteAssets>>,
+    mats: Option<Res<GameMaterials>>,
+    game_meshes: Option<Res<GameMeshes>>,
     sfx: Option<Res<SfxAssets>>,
     mut shake: Option<ResMut<ScreenShake>>,
 ) {
@@ -210,8 +190,12 @@ pub fn bomb_tick_system(
         None => return,
     };
 
-    let sprites = match sprites.as_deref() {
-        Some(s) => s,
+    let mats = match mats.as_deref() {
+        Some(m) => m,
+        None => return,
+    };
+    let game_meshes = match game_meshes.as_deref() {
+        Some(m) => m,
         None => return,
     };
 
@@ -220,7 +204,6 @@ pub fn bomb_tick_system(
     for (entity, mut bomb, gp) in &mut bombs {
         bomb.timer.tick(time.delta());
         if bomb.timer.finished() {
-            // Look up owner's blast_pierce
             let pierce = player_stats.iter().find(|(p, _)| p.id == bomb.owner)
                 .map(|(_, s)| s.blast_pierce).unwrap_or(false);
             to_explode.push((entity, bomb.owner, *gp, bomb.range, pierce));
@@ -238,11 +221,10 @@ pub fn bomb_tick_system(
 
         commands.entity(entity).despawn_recursive();
 
-        // Play explosion sound + screen shake
         if let Some(ref sfx) = sfx {
             commands.spawn(AudioPlayer::new(sfx.explosion.clone()));
         }
-        if let Some(mut shake) = shake.as_mut() {
+        if let Some(shake) = shake.as_mut() {
             shake.timer = 0.25;
             shake.intensity = 3.5;
         }
@@ -260,7 +242,6 @@ pub fn bomb_tick_system(
             if map.0.is_brick(tile.x, tile.y) {
                 map.0.set(tile.x, tile.y, TileKind::Empty);
 
-                // Award score to bomb owner
                 for (p, mut stats) in &mut player_stats {
                     if p.id == owner {
                         stats.score += SCORE_BRICK;
@@ -268,61 +249,37 @@ pub fn bomb_tick_system(
                     }
                 }
 
-                // Despawn overlay at this brick position
-                // (ground tile underneath already shows ground sprite)
+                // Despawn brick overlay tile
                 for (entity, tp) in &overlay_tiles {
                     if tp.x == tile.x && tp.y == tile.y {
                         commands.entity(entity).despawn();
                     }
                 }
 
-                // Maybe spawn powerup
+                // Maybe spawn powerup (3D sphere)
                 if rng.gen::<f32>() < POWERUP_DROP_CHANCE {
                     let kind = PowerupKind::random(rng.gen::<f32>());
+                    let pos_3d = grid_to_3d(tile.x, tile.y, 0.3);
                     commands.spawn((
                         PowerupSprite,
                         Powerup { kind },
                         GridPosition::new(tile.x, tile.y),
-                        YSorted { base_layer: crate::rendering::Z_ENTITY_BASE },
-                        Sprite {
-                            image: sprites.powerups.clone(),
-                            texture_atlas: Some(TextureAtlas {
-                                layout: sprites.powerups_layout.clone(),
-                                index: kind.index(),
-                            }),
-                            anchor: Anchor::BottomLeft,
-                            ..default()
-                        },
-                        Transform::from_translation(tile.to_world().extend(crate::rendering::Z_ENTITY_BASE)),
+                        Mesh3d(game_meshes.powerup_sphere.clone()),
+                        MeshMaterial3d(mats.powerup_default.clone()),
+                        Transform::from_translation(pos_3d),
                     ));
                 }
             }
 
-            // Spawn explosion visual (z=50 — always on top)
-            // No manual scale — perspective camera handles spatial foreshortening
+            // Spawn explosion visual (3D sphere with emissive material)
+            let pos_3d = grid_to_3d(tile.x, tile.y, 0.4);
             commands.spawn((
                 ExplosionSprite,
                 Explosion::new(owner),
                 GridPosition::new(tile.x, tile.y),
-                Sprite {
-                    image: sprites.explosion.clone(),
-                    texture_atlas: Some(TextureAtlas {
-                        layout: sprites.explosion_layout.clone(),
-                        index: 0,
-                    }),
-                    anchor: Anchor::BottomLeft,
-                    ..default()
-                },
-                Transform::from_xyz(
-                    tile.x as f32 * TILE_SIZE,
-                    tile.y as f32 * TILE_SIZE,
-                    crate::rendering::Z_EXPLOSION,
-                ),
-                SpriteAnimation {
-                    first_frame: 0,
-                    frame_count: 5,
-                    timer: Timer::from_seconds(1.0 / (ANIM_FPS * 2.0), TimerMode::Repeating),
-                },
+                Mesh3d(game_meshes.explosion_sphere.clone()),
+                MeshMaterial3d(mats.explosion.clone()),
+                Transform::from_translation(pos_3d),
             ));
         }
     }
@@ -386,6 +343,8 @@ pub fn player_death_system(
     existing_popup: Query<Entity, With<DeathPopup>>,
     mut commands: Commands,
     sfx: Option<Res<SfxAssets>>,
+    mats: Option<Res<GameMaterials>>,
+    mut mat_assets: ResMut<Assets<StandardMaterial>>,
 ) {
     if *mode.get() != GameMode::SinglePlayer {
         return;
@@ -394,10 +353,11 @@ pub fn player_death_system(
     for (entity, pgp, mv, tf, mut player, mut hp, mut stats) in &mut players {
         if !player.alive { continue; }
 
-        // Check collision using both grid position AND actual pixel position
+        // Convert 3D position back to pixel coords for collision check
+        let pixel_pos = crate::rendering::world3d_to_pixel(tf.translation);
         let actual_gp = GridPosition::from_world(Vec2::new(
-            tf.translation.x + TILE_SIZE * 0.5,
-            tf.translation.y + TILE_SIZE * 0.5,
+            pixel_pos.x + TILE_SIZE * 0.5,
+            pixel_pos.y + TILE_SIZE * 0.5,
         ));
         let target_gp = GridPosition::from_world(Vec2::new(
             mv.target.x + TILE_SIZE * 0.5,
@@ -419,18 +379,36 @@ pub fn player_death_system(
                 }
                 hp.current = hp.current.saturating_sub(1);
 
-                // ARPG effects: floating damage number + hit flash
+                // Floating damage number
                 spawn_floating_damage(&mut commands, tf.translation, "-1");
-                commands.entity(entity).insert(HitFlash {
-                    timer: Timer::from_seconds(0.1, TimerMode::Once),
+
+                // Hit flash: swap material to bright white
+                let flash_mat = mat_assets.add(StandardMaterial {
+                    base_color: Color::srgb(5.0, 5.0, 5.0),
+                    emissive: LinearRgba::new(5.0, 5.0, 5.0, 1.0),
+                    unlit: true,
+                    ..default()
                 });
+                commands.entity(entity).insert((
+                    HitFlash {
+                        timer: Timer::from_seconds(0.1, TimerMode::Once),
+                    },
+                    MeshMaterial3d(flash_mat),
+                ));
+
                 if hp.current == 0 {
                     player.alive = false;
                     if let Some(ref sfx) = sfx {
                         commands.spawn(AudioPlayer::new(sfx.death.clone()));
                     }
 
-                    // Show death popup for local player — styled vignette
+                    // Swap to dead material
+                    if let Some(ref mats) = mats {
+                        commands.entity(entity).insert(
+                            MeshMaterial3d(mats.dead_player.clone()),
+                        );
+                    }
+
                     let is_local = local_id.as_ref().map_or(false, |lid| lid.0 == player.id);
                     if is_local && existing_popup.is_empty() {
                         commands.spawn((
@@ -494,13 +472,13 @@ pub fn death_popup_input(
     mut players: Query<(&mut Player, &mut Health, &mut PlayerStats, &mut GridPosition, &mut Transform, &mut MovementState)>,
     local_id: Option<Res<LocalPlayerId>>,
     spawn_points: Option<Res<SpawnPoints>>,
+    _mats: Option<Res<GameMaterials>>,
     mut next_phase: ResMut<NextState<GamePhase>>,
     mut next_mode: ResMut<NextState<GameMode>>,
 ) {
     if popup.is_empty() { return; }
 
     if keys.just_pressed(KeyCode::KeyR) {
-        // Respawn: revive local player at spawn point
         if let Some(ref lid) = local_id {
             if let Some(ref spawns) = spawn_points {
                 for (mut player, mut hp, mut stats, mut gp, mut tf, mut mv) in &mut players {
@@ -511,29 +489,25 @@ pub fn death_popup_input(
                         stats.is_ghost = false;
                         stats.has_shield = false;
                         stats.blast_pierce = false;
-                        // Respawn at original position
                         let idx = player.id.0 as usize;
                         if idx < spawns.0.len() {
                             let sp = spawns.0[idx];
                             gp.x = sp.x;
                             gp.y = sp.y;
-                            let world = sp.to_world();
-                            tf.translation.x = world.x;
-                            tf.translation.y = world.y;
+                            let world = sp.to_world(); // pixel coords
                             mv.target = world;
                             mv.moving = false;
+                            tf.translation = pixel_to_3d(world.x, world.y, 0.55);
                         }
                         break;
                     }
                 }
             }
         }
-        // Remove popup
         for e in &popup { commands.entity(e).despawn_recursive(); }
     }
 
     if keys.just_pressed(KeyCode::KeyQ) {
-        // Quit to menu
         for e in &popup { commands.entity(e).despawn_recursive(); }
         next_mode.set(GameMode::Menu);
         next_phase.set(GamePhase::Loading);
@@ -553,18 +527,17 @@ pub fn round_over_check(
     spawns: Option<Res<SpawnPoints>>,
     mut next_phase: ResMut<NextState<GamePhase>>,
     mut commands: Commands,
-    // For tile despawn on round reset
     tile_sprites: Query<(Entity, &TilePos), With<MapTile>>,
     old_bombs: Query<Entity, With<BombSprite>>,
     old_explosions: Query<Entity, With<ExplosionSprite>>,
     old_powerups: Query<Entity, With<PowerupSprite>>,
-    sprites: Option<Res<SpriteAssets>>,
+    mats: Option<Res<GameMaterials>>,
+    game_meshes: Option<Res<GameMeshes>>,
 ) {
     if *mode.get() != GameMode::SinglePlayer {
         return;
     }
 
-    // Wait for game start delay
     if let Some(ref mut t) = timer {
         t.0.tick(time.delta());
         if !t.0.finished() {
@@ -574,7 +547,6 @@ pub fn round_over_check(
 
     let alive_count = players.iter().filter(|(p, _, _, _, _, _)| p.alive).count();
 
-    // Check if anyone hit SCORE_TO_WIN
     let mut winner: Option<PlayerId> = None;
     for (player, stats, _, _, _, _) in &players {
         if stats.score >= SCORE_TO_WIN {
@@ -584,20 +556,17 @@ pub fn round_over_check(
     }
 
     if let Some(_winner_id) = winner {
-        // Match over!
         enter_game_over(&mut commands, &players, &mut next_phase);
         return;
     }
 
     if alive_count <= 1 {
-        // Award round bonus to survivor
         for (player, mut stats, _, _, _, _) in &mut players {
             if player.alive {
                 stats.score += SCORE_WIN_ROUND;
             }
         }
 
-        // Check again if someone won the match
         for (player, stats, _, _, _, _) in &players {
             if stats.score >= SCORE_TO_WIN {
                 winner = Some(player.id);
@@ -610,7 +579,6 @@ pub fn round_over_check(
             return;
         }
 
-        // Reset round: new map, respawn all, keep scores
         reset_round(
             &mut commands,
             &mut players,
@@ -620,7 +588,8 @@ pub fn round_over_check(
             &old_bombs,
             &old_explosions,
             &old_powerups,
-            sprites.as_deref(),
+            mats.as_deref(),
+            game_meshes.as_deref(),
         );
     }
 }
@@ -638,11 +607,9 @@ fn reset_round(
     old_bombs: &Query<Entity, With<BombSprite>>,
     old_explosions: &Query<Entity, With<ExplosionSprite>>,
     old_powerups: &Query<Entity, With<PowerupSprite>>,
-    sprites: Option<&SpriteAssets>,
+    _mats: Option<&GameMaterials>,
+    _game_meshes: Option<&GameMeshes>,
 ) {
-    if sprites.is_none() { return; }
-
-    // Despawn bombs, explosions, powerups (NOT tiles — we'll update them in place)
     for e in old_bombs.iter()
         .chain(old_explosions.iter())
         .chain(old_powerups.iter())
@@ -650,20 +617,17 @@ fn reset_round(
         commands.entity(e).despawn_recursive();
     }
 
-    // Generate new map
     let mut new_map = GameMap::generate_classic();
     let new_spawns = new_map.spawn_positions(4);
     for sp in &new_spawns {
         new_map.clear_spawn_area(sp);
     }
 
-    // Update MapResource directly (not deferred) so chunked_tile_renderer sees new data immediately
     if let Some(ref mut map_res) = map {
         map_res.0 = new_map;
     }
 
-    // Despawn all existing tile entities (ground + shadow + overlay) and let
-    // the chunked_tile_renderer rebuild them next frame with correct layering.
+    // Despawn all existing tiles and let chunked renderer rebuild
     for (entity, _) in tile_sprites.iter() {
         commands.entity(entity).despawn();
     }
@@ -681,16 +645,15 @@ fn reset_round(
         player.direction = Direction::Down;
         hp.current = DEFAULT_HEALTH;
         hp.max = DEFAULT_HEALTH;
-        // Reset powerup effects but keep score
         let score = stats.score;
         *stats = PlayerStats::default();
         stats.score = score;
         gp.x = sp.x;
         gp.y = sp.y;
-        let world_pos = sp.to_world();
+        let world_pos = sp.to_world(); // pixel coords
         mv.target = world_pos;
         mv.moving = false;
-        tf.translation = world_pos.extend(crate::rendering::Z_ENTITY_BASE);
+        tf.translation = pixel_to_3d(world_pos.x, world_pos.y, 0.55);
         idx += 1;
     }
 
@@ -707,14 +670,12 @@ fn enter_game_over(
     players: &Query<(&mut Player, &mut PlayerStats, &mut Health, &mut GridPosition, &mut MovementState, &mut Transform)>,
     next_phase: &mut ResMut<NextState<GamePhase>>,
 ) {
-    // Collect scores
     let mut scores: Vec<(PlayerId, u32, bool)> = Vec::new();
     for (player, stats, _, _, _, _) in players.iter() {
         scores.push((player.id, stats.score, player.alive));
     }
     scores.sort_by(|a, b| b.1.cmp(&a.1));
 
-    // Find local player score (player 0)
     let local_score = scores.iter().find(|s| s.0 == PlayerId(0)).map(|s| s.1).unwrap_or(0);
     let is_winner = local_score >= SCORE_TO_WIN;
 
@@ -751,7 +712,6 @@ fn spawn_game_over_ui(
         },
         BackgroundColor(Color::srgba(0.0, 0.0, 0.02, 0.8)),
     )).with_children(|overlay| {
-        // Main panel
         overlay.spawn((
             Node {
                 flex_direction: FlexDirection::Column,
@@ -763,7 +723,6 @@ fn spawn_game_over_ui(
             BackgroundColor(Color::srgba(0.06, 0.04, 0.1, 0.95)),
             BorderColor(banner_border),
         )).with_children(|panel| {
-            // Banner header
             panel.spawn((
                 Node {
                     width: Val::Percent(100.0),
@@ -782,7 +741,6 @@ fn spawn_game_over_ui(
                 ));
             });
 
-            // Score table
             panel.spawn((
                 Node {
                     flex_direction: FlexDirection::Column,
@@ -791,7 +749,6 @@ fn spawn_game_over_ui(
                     ..default()
                 },
             )).with_children(|table| {
-                // Column headers
                 table.spawn((
                     Node {
                         flex_direction: FlexDirection::Row,
@@ -865,7 +822,6 @@ fn spawn_game_over_ui(
                 }
             });
 
-            // Footer
             panel.spawn((
                 Node {
                     width: Val::Percent(100.0),
@@ -887,7 +843,7 @@ fn spawn_game_over_ui(
 }
 
 // ===========================================================================
-// Game over input — runs EVERY FRAME (critical lifecycle fix)
+// Game over input
 // ===========================================================================
 
 pub fn game_over_input(
@@ -908,7 +864,6 @@ pub fn game_over_input(
     kill_feed_root: Query<Entity, With<KillFeedRoot>>,
     death_popup: Query<Entity, With<DeathPopup>>,
 ) {
-    // Only respond if GameOver UI actually exists on screen
     if go_ui.is_empty() {
         return;
     }
@@ -959,11 +914,13 @@ pub fn temp_effects_tick(
         let was_ghost = stats.is_ghost;
         stats.tick_temp_effects(&mut effects, dt);
 
-        // If ghost just expired, check if stuck in wall using AABB (not just grid pos)
+        // If ghost just expired, check if stuck in wall
         if was_ghost && !stats.is_ghost {
             if let Some(ref map) = map {
-                let px = tf.translation.x;
-                let py = tf.translation.y;
+                // Convert 3D position to pixel coords for collision check
+                let pixel = crate::rendering::world3d_to_pixel(tf.translation);
+                let px = pixel.x;
+                let py = pixel.y;
                 let margin = 8.0;
                 let corners = [
                     (px + margin, py + margin),
@@ -978,11 +935,6 @@ pub fn temp_effects_tick(
                 });
 
                 if stuck {
-                    // Snap to center of current grid tile first
-                    let _center_x = gp.x as f32 * TILE_SIZE + TILE_SIZE * 0.5;
-                    let _center_y = gp.y as f32 * TILE_SIZE + TILE_SIZE * 0.5;
-
-                    // If grid tile itself is unwalkable, spiral search
                     if !map.0.is_walkable(gp.x, gp.y) {
                         'search: for radius in 1..20u16 {
                             for dy in -(radius as i32)..=(radius as i32) {
@@ -998,8 +950,7 @@ pub fn temp_effects_tick(
                                             gp.x = ux;
                                             gp.y = uy;
                                             let world = Vec2::new(ux as f32 * TILE_SIZE, uy as f32 * TILE_SIZE);
-                                            tf.translation.x = world.x;
-                                            tf.translation.y = world.y;
+                                            tf.translation = pixel_to_3d(world.x, world.y, 0.55);
                                             mv.target = world;
                                             mv.moving = false;
                                             break 'search;
@@ -1009,10 +960,9 @@ pub fn temp_effects_tick(
                             }
                         }
                     } else {
-                        // Grid tile is walkable but hitbox overlaps wall — snap to tile center
-                        tf.translation.x = gp.x as f32 * TILE_SIZE;
-                        tf.translation.y = gp.y as f32 * TILE_SIZE;
-                        mv.target = Vec2::new(tf.translation.x, tf.translation.y);
+                        let world = Vec2::new(gp.x as f32 * TILE_SIZE, gp.y as f32 * TILE_SIZE);
+                        tf.translation = pixel_to_3d(world.x, world.y, 0.55);
+                        mv.target = world;
                         mv.moving = false;
                     }
                 }
@@ -1041,7 +991,6 @@ pub fn remote_bomb_detonate(
     if keys.just_pressed(KeyCode::KeyE) || keys.just_pressed(KeyCode::KeyR) {
         for (mut bomb, _) in &mut bombs {
             if bomb.owner == player.id && bomb.remote {
-                // Set timer to finished for instant detonation
                 let remaining = bomb.timer.remaining();
                 bomb.timer.tick(remaining);
             }
@@ -1078,7 +1027,6 @@ pub fn knife_attack_system(
         return;
     }
 
-    // Tick cooldown
     knife.cooldown.tick(time.delta());
 
     if !keys.just_pressed(KeyCode::KeyK) || !knife.cooldown.finished() {
@@ -1095,38 +1043,36 @@ pub fn knife_attack_system(
         }
         let tx = t_gp.x as f32;
         let ty = t_gp.y as f32;
-        let dist = ((ax - tx).powi(2) + (ay - ty).powi(2)).sqrt();
-        if dist > 1.5 {
-            continue;
-        }
 
-        // Backstab check: attacker's direction matches target's direction
-        // (attacker is behind the target, both facing the same way)
-        let is_backstab = match (a_dir, &target.direction) {
-            (Direction::Right, Direction::Right) => true,
-            (Direction::Left, Direction::Left) => true,
-            (Direction::Up, Direction::Up) => true,
-            (Direction::Down, Direction::Down) => true,
-            _ => false,
+        // Check if target is adjacent in the attacker's facing direction
+        let in_front = match a_dir {
+            Direction::Up => (tx - ax).abs() < 1.0 && (ty - ay - 1.0).abs() < 1.0,
+            Direction::Down => (tx - ax).abs() < 1.0 && (ty - ay + 1.0).abs() < 1.0,
+            Direction::Left => (ty - ay).abs() < 1.0 && (tx - ax + 1.0).abs() < 1.0,
+            Direction::Right => (ty - ay).abs() < 1.0 && (tx - ax - 1.0).abs() < 1.0,
         };
 
-        if !is_backstab {
-            continue;
+        // Also check backstab: target facing away from attacker
+        let backstab = match target.direction {
+            Direction::Up => matches!(a_dir, Direction::Up),
+            Direction::Down => matches!(a_dir, Direction::Down),
+            Direction::Left => matches!(a_dir, Direction::Left),
+            Direction::Right => matches!(a_dir, Direction::Right),
+        };
+
+        if in_front {
+            let damage = if backstab { 2 } else { 1 };
+            t_hp.current = t_hp.current.saturating_sub(damage);
+            if t_hp.current == 0 {
+                target.alive = false;
+                a_stats.score += SCORE_KILL;
+            }
+            knife.cooldown.reset();
+
+            if let Some(ref sfx) = sfx {
+                commands.spawn(AudioPlayer::new(sfx.step.clone()));
+            }
+            break;
         }
-
-        // Kill the target
-        t_hp.current = 0;
-        target.alive = false;
-        a_stats.score += SCORE_KILL;
-
-        // Reset cooldown
-        knife.cooldown.reset();
-
-        // Play death sound
-        if let Some(ref sfx) = sfx {
-            commands.spawn(AudioPlayer::new(sfx.death.clone()));
-        }
-
-        break; // Only one kill per press
     }
 }

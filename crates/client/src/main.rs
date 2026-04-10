@@ -140,6 +140,7 @@ fn main() {
         Update,
         (
             rendering::movement_lerp_system,
+            camera::spring_arm_input,
             camera::camera_follow_system,
             rendering::animate_sprites,
             rendering::update_big_player_visual,

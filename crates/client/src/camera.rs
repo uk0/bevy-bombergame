@@ -1,11 +1,10 @@
 // ==========================================================================
-// Camera setup and follow — orthographic 2.5D with art-based perspective.
-// No perspective projection (causes tile distortion/offset with 2D sprites).
-// The 3/4 depth illusion comes from: tileset art (top+front faces),
-// Y-compression, and camera look-ahead positioning.
+// Spring Arm Camera — adjustable 2.5D orthographic camera.
+// Scroll wheel: zoom in/out. Q/E: tilt Y-compression. R: reset.
 // ==========================================================================
 
 use bevy::prelude::*;
+use bevy::input::mouse::MouseWheel;
 
 use lightyear::prelude::client::*;
 
@@ -16,18 +15,28 @@ use bombergame_shared::protocol::*;
 use crate::components::*;
 
 // ===========================================================================
-// Orthographic 2.5D constants
+// Spring arm resource — runtime-adjustable camera parameters
 // ===========================================================================
 
-/// Y-compression ratio: vertical = 72% of horizontal.
-/// Clear ground tilt — combined with 2.5D tile art front faces.
-pub const Y_RATIO: f32 = 0.72;
+#[derive(Resource)]
+pub struct SpringArm {
+    /// Y/X ratio: lower = more tilt. Range [0.5, 1.0]. Default 0.72.
+    pub y_ratio: f32,
+    /// Zoom: how many tiles visible horizontally. Range [10, 40]. Default 20.
+    pub zoom_tiles: f32,
+    /// Look-ahead: tiles north of player to show. Range [0, 10]. Default 5.
+    pub look_ahead: f32,
+}
 
-/// Camera look-ahead in tiles — player at bottom ~30%, see more ahead.
-pub const LOOK_AHEAD_TILES: f32 = 5.0;
-
-/// How many tiles wide the viewport shows.
-pub const VISIBLE_TILES_WIDE: f32 = 20.0;
+impl Default for SpringArm {
+    fn default() -> Self {
+        Self {
+            y_ratio: 0.72,
+            zoom_tiles: 20.0,
+            look_ahead: 5.0,
+        }
+    }
+}
 
 // ===========================================================================
 // Camera setup
@@ -37,11 +46,9 @@ pub fn setup_camera(mut commands: Commands) {
     let map_w = CLASSIC_MAP_WIDTH as f32 * TILE_SIZE;
     let map_h = CLASSIC_MAP_HEIGHT as f32 * TILE_SIZE;
 
-    // Mild Y-compression for tilted ground feel.
-    // The tile art (32x48 with front faces) provides the main depth cue;
-    // the camera compression adds the subtle ground-plane tilt.
-    let scale_x = (VISIBLE_TILES_WIDE * TILE_SIZE) / 1280.0;
-    let scale_y = scale_x / Y_RATIO;
+    let arm = SpringArm::default();
+    let scale_x = (arm.zoom_tiles * TILE_SIZE) / 1280.0;
+    let scale_y = scale_x / arm.y_ratio;
 
     commands.spawn((
         Camera2d,
@@ -51,6 +58,50 @@ pub fn setup_camera(mut commands: Commands) {
             ..default()
         },
     ));
+    commands.insert_resource(arm);
+}
+
+// ===========================================================================
+// Spring arm input — scroll wheel zoom, Q/E tilt, R reset
+// ===========================================================================
+
+pub fn spring_arm_input(
+    keys: Res<ButtonInput<KeyCode>>,
+    mut scroll: EventReader<MouseWheel>,
+    mut arm: ResMut<SpringArm>,
+    mut camera: Query<&mut Transform, With<Camera2d>>,
+) {
+    let Ok(mut cam_tf) = camera.get_single_mut() else { return };
+    let mut changed = false;
+
+    // Scroll wheel: zoom
+    for ev in scroll.read() {
+        arm.zoom_tiles = (arm.zoom_tiles - ev.y * 2.0).clamp(10.0, 40.0);
+        changed = true;
+    }
+
+    // Q: more tilt (flatten), E: less tilt (upright)
+    if keys.pressed(KeyCode::KeyQ) {
+        arm.y_ratio = (arm.y_ratio - 0.005).clamp(0.50, 1.0);
+        changed = true;
+    }
+    if keys.pressed(KeyCode::KeyE) {
+        arm.y_ratio = (arm.y_ratio + 0.005).clamp(0.50, 1.0);
+        changed = true;
+    }
+
+    // R: reset to defaults
+    if keys.just_pressed(KeyCode::KeyR) {
+        *arm = SpringArm::default();
+        changed = true;
+    }
+
+    // Apply scale changes
+    if changed {
+        let scale_x = (arm.zoom_tiles * TILE_SIZE) / 1280.0;
+        let scale_y = scale_x / arm.y_ratio;
+        cam_tf.scale = Vec3::new(scale_x, scale_y, 1.0);
+    }
 }
 
 // ===========================================================================
@@ -60,6 +111,7 @@ pub fn setup_camera(mut commands: Commands) {
 pub fn camera_follow_system(
     time: Res<Time>,
     mode: Res<State<GameMode>>,
+    arm: Res<SpringArm>,
     local_player: Query<&Transform, (With<LocalPlayerMarker>, Without<Camera2d>)>,
     predicted_players: Query<(&Transform, &NetPlayerId), (With<Predicted>, Without<Camera2d>)>,
     mut camera: Query<&mut Transform, With<Camera2d>>,
@@ -85,7 +137,7 @@ pub fn camera_follow_system(
     };
 
     // Look-ahead: camera center is NORTH of the player
-    let look_ahead = Vec2::new(0.0, TILE_SIZE * LOOK_AHEAD_TILES);
+    let look_ahead = Vec2::new(0.0, TILE_SIZE * arm.look_ahead);
     let offset_target = target + look_ahead;
     let current = cam_tf.translation.truncate();
     let new_pos = current.lerp(offset_target, CAMERA_LERP_SPEED * dt);

@@ -72,11 +72,16 @@ pub fn spawn_hud(commands: &mut Commands) {
                 BackgroundColor(Color::srgb(0.2, 0.6, 1.0)),
                 BorderColor(HUD_BORDER_INNER),
             ));
-            // HP hearts text
+            // HP text label
+            left.spawn((
+                Text::new("HP"),
+                TextFont { font_size: 14.0, ..default() },
+                TextColor(TEXT_WHITE),
+            ));
             left.spawn((
                 HudHpText,
-                Text::new("\u{2665}\u{2665}\u{2665}"),
-                TextFont { font_size: 22.0, ..default() },
+                Text::new("3/3"),
+                TextFont { font_size: 20.0, ..default() },
                 TextColor(TEXT_RED),
             ));
         });
@@ -96,9 +101,9 @@ pub fn spawn_hud(commands: &mut Commands) {
                 ..default()
             }).with_children(|item| {
                 item.spawn((
-                    Text::new("\u{1F4A3}"),
-                    TextFont { font_size: 18.0, ..default() },
-                    TextColor(TEXT_WHITE),
+                    Text::new("BOMB"),
+                    TextFont { font_size: 14.0, ..default() },
+                    TextColor(TEXT_CYAN),
                 ));
                 item.spawn((
                     HudBombText,
@@ -116,9 +121,9 @@ pub fn spawn_hud(commands: &mut Commands) {
                 ..default()
             }).with_children(|item| {
                 item.spawn((
-                    Text::new("\u{1F525}"),
-                    TextFont { font_size: 18.0, ..default() },
-                    TextColor(TEXT_WHITE),
+                    Text::new("FIRE"),
+                    TextFont { font_size: 14.0, ..default() },
+                    TextColor(Color::srgb(1.0, 0.5, 0.1)),
                 ));
                 item.spawn((
                     HudRangeText,
@@ -136,9 +141,9 @@ pub fn spawn_hud(commands: &mut Commands) {
                 ..default()
             }).with_children(|item| {
                 item.spawn((
-                    Text::new("\u{26A1}"),
-                    TextFont { font_size: 18.0, ..default() },
-                    TextColor(TEXT_WHITE),
+                    Text::new("SPD"),
+                    TextFont { font_size: 14.0, ..default() },
+                    TextColor(TEXT_GREEN),
                 ));
                 item.spawn((
                     HudSpeedText,
@@ -232,10 +237,8 @@ pub fn update_hud(
                         **btxt = format!("x{}", available);
                         **rtxt = format!("{}", stats.bomb_range);
                         **sptxt = format!("{:.0}", stats.speed);
-                        // HP hearts
-                        let hearts: String = "\u{2665}".repeat(health.current as usize);
-                        let empty: String = "\u{2661}".repeat((health.max - health.current) as usize);
-                        **htxt = format!("{}{}", hearts, empty);
+                        // HP as number
+                        **htxt = format!("{}/{}", health.current, health.max);
                         return;
                     }
                 }
@@ -247,7 +250,7 @@ pub fn update_hud(
                 **rtxt = format!("{}", net_range.0);
                 **sptxt = format!("{:.0}", net_speed.0);
                 **stxt = "MP".to_string();
-                **htxt = "\u{2665}\u{2665}\u{2665}".to_string();
+                **htxt = "3/3".to_string();
                 return;
             }
             **stxt = "---".to_string();
@@ -385,7 +388,7 @@ pub fn scoreboard_toggle(
                         },
                         BackgroundColor(row_bg),
                     )).with_children(|row| {
-                        let status = if *alive { "" } else { " \u{2620}" };
+                        let status = if *alive { "" } else { " [DEAD]" };
                         row.spawn((
                             Text::new(format!("P{}{}", pid.0, status)),
                             TextFont { font_size: 18.0, ..default() },
